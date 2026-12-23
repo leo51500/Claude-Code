@@ -1,0 +1,56 @@
+"""Construit l'archive source distribuée avec chaque release GitHub."""
+import argparse
+import os
+import zipfile
+
+RACINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FICHIERS = (
+    "VERSION",
+    "LISEZMOI.md",
+    "lancer.bat",
+    "lancer_connecteur.bat",
+    "lancer_test.bat",
+    "arreter.bat",
+    "desactiver_demarrage_auto.bat",
+    "bulles.py",
+    "capture.py",
+    "clawd_vol.py",
+    "compagnon.pyw",
+    "connecteur.py",
+    "lanceur.pyw",
+    "menu.py",
+    "mise_a_jour.py",
+    "pilote.py",
+    "voix.ps1",
+    "voix.py",
+    "outils/arreter.py",
+    "outils/autotest.py",
+    "outils/demarrage_auto.py",
+    "outils/generer_images.py",
+    "outils/mise_a_jour.ps1",
+    "outils/test_connecteur.py",
+)
+
+
+def creer_archive(sortie):
+    chemins = [os.path.join(RACINE, nom) for nom in FICHIERS]
+    chemins.extend(
+        os.path.join(dossier, nom)
+        for dossier, _, noms in os.walk(os.path.join(RACINE, "images"))
+        for nom in noms
+        if nom.lower().endswith(".png")
+    )
+    absents = [chemin for chemin in chemins if not os.path.isfile(chemin)]
+    if absents:
+        raise FileNotFoundError("Fichiers requis absents : %s" % ", ".join(absents))
+
+    with zipfile.ZipFile(sortie, "w", zipfile.ZIP_DEFLATED) as archive:
+        for chemin in chemins:
+            archive.write(chemin, os.path.relpath(chemin, RACINE))
+
+
+if __name__ == "__main__":
+    analyseur = argparse.ArgumentParser(description=__doc__)
+    analyseur.add_argument("--output", required=True, help="Chemin de l'archive .zip à créer")
+    arguments = analyseur.parse_args()
+    creer_archive(os.path.abspath(arguments.output))

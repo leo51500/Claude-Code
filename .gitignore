@@ -1,0 +1,19 @@
+__pycache__/
+*.py[cod]
+
+# Local settings and diagnostic output
+position.json
+reglages.json
+journal_test.txt
+
+# Assets copied from locally installed applications; do not redistribute.
+images_officielles/
+
+# Local workspace and temporary experiments
+.cloud-attachments/
+.freebuff/
+outils/tmp_*.py
+outils/generer_images_ancien.py
+
+# Local installer state
+.installed

@@ -1,0 +1,708 @@
+"""Bulles d'activite, compteur et mini-chat, sur le modele de Codex."""
+import ctypes
+import os
+import re
+import time
+import tkinter as tk
+import winreg
+from ctypes import byref, c_float, c_int, c_uint, c_void_p
+from tkinter import filedialog
+
+# Mesures, couleurs et durees de l'application Codex.
+LARGEUR = 330
+RAYON = 32
+MARGE = 20     # place pour l'ombre autour des bulles
+FONDU = 0.18   # secondes
+ONGLET = (26, 88)  # mini-chat range au bord de l'ecran
+PRIORITES = {"voix": -1, "waiting": 0, "failed": 1, "review": 2, "running": 3, "info": 4}
+LIBELLES = {"voix": "", "waiting": "A besoin de toi", "failed": "Bloqué", "review": "Prêt", "running": "Réfléchit…", "info": ""}
+COULEURS = {"voix": 0xFF6E9BFA, "waiting": 0xFFE5A50A, "failed": 0xFFE5484D, "review": 0xFF30A46C, "running": 0xFF8E8E8E, "info": 0xFF6E9BFA}
+BOUTONS = {
+    "voix": [],
+    "waiting": [("Autoriser", "autoriser"), ("Refuser", "refuser")],
+    "failed": [("Répondre", "repondre")],
+    "review": [("Répondre", "repondre")],
+    "running": [("Arrêter", "arreter")],
+    "info": [],
+}
+
+
+def theme_clair():
+    try:
+        chemin = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, chemin) as cle:
+            return bool(winreg.QueryValueEx(cle, "AppsUseLightTheme")[0])
+    except OSError:
+        return False
+
+
+def choix_proposes(texte):
+    """« 1. … 2. … Lequel ? » : les numeros auxquels on peut repondre d'un clic."""
+    texte = texte.rstrip(" *»")
+    if not texte.endswith("?"):
+        return 0
+    suite = 0
+    for numero in re.findall(r"(?:^|\s)([1-9])[.)] ", texte):
+        if int(numero) == suite + 1 or numero == "1":
+            suite = int(numero)
+    return suite if 2 <= suite <= 5 else 0
+
+
+def duree_lisible(secondes):
+    return "%d s" % secondes if secondes < 60 else "%d min %02d" % divmod(secondes, 60)
+
+
+class Dessin:
+    """Petite feuille de dessin aux bords lisses (GDI+, fourni avec Windows)."""
+
+    g = None
+    polices = {}
+
+    def __init__(self, largeur, hauteur):
+        if Dessin.g is None:
+            Dessin.g = ctypes.WinDLL("gdiplus")
+            jeton = c_void_p()
+            entree = (ctypes.c_ulonglong * 3)(1, 0, 0)
+            self.g.GdiplusStartup(byref(jeton), entree, None)
+        self.largeur, self.hauteur = largeur, hauteur
+        self.memoire = (ctypes.c_ubyte * (largeur * hauteur * 4))()
+        self.image, self.toile = c_void_p(), c_void_p()
+        self.g.GdipCreateBitmapFromScan0(largeur, hauteur, largeur * 4, 0xE200B, self.memoire, byref(self.image))
+        self.g.GdipGetImageGraphicsContext(self.image, byref(self.toile))
+        self.g.GdipSetSmoothingMode(self.toile, 4)
+        self.g.GdipSetTextRenderingHint(self.toile, 4)
+
+    def brosse(self, couleur):
+        b = c_void_p()
+        self.g.GdipCreateSolidFill(c_uint(couleur), byref(b))
+        return b
+
+    def plume(self, couleur, epaisseur):
+        p = c_void_p()
+        self.g.GdipCreatePen1(c_uint(couleur), c_float(epaisseur), 2, byref(p))
+        self.g.GdipSetPenStartCap(p, 2)
+        self.g.GdipSetPenEndCap(p, 2)
+        return p
+
+    def rond(self, x, y, l, h, r, couleur, contour=None):
+        r = min(r, l / 2, h / 2)
+        chemin = c_void_p()
+        self.g.GdipCreatePath(0, byref(chemin))
+        for cx, cy, angle in ((x, y, 180), (x + l - 2 * r, y, 270), (x + l - 2 * r, y + h - 2 * r, 0), (x, y + h - 2 * r, 90)):
+            self.g.GdipAddPathArc(chemin, c_float(cx), c_float(cy), c_float(2 * r), c_float(2 * r), c_float(angle), c_float(90))
+        self.g.GdipClosePathFigure(chemin)
+        b = self.brosse(couleur)
+        self.g.GdipFillPath(self.toile, b, chemin)
+        self.g.GdipDeleteBrush(b)
+        if contour is not None:
+            p = self.plume(contour, 1)
+            self.g.GdipDrawPath(self.toile, p, chemin)
+            self.g.GdipDeletePen(p)
+        self.g.GdipDeletePath(chemin)
+
+    def arc(self, x, y, d, debut, angle, couleur, epaisseur=2):
+        p = self.plume(couleur, epaisseur)
+        self.g.GdipDrawArc(self.toile, p, c_float(x), c_float(y), c_float(d), c_float(d), c_float(debut), c_float(angle))
+        self.g.GdipDeletePen(p)
+
+    def traits(self, points, couleur, epaisseur=1.7):
+        p = self.plume(couleur, epaisseur)
+        for (x0, y0), (x1, y1) in zip(points, points[1:]):
+            self.g.GdipDrawLine(self.toile, p, c_float(x0), c_float(y0), c_float(x1), c_float(y1))
+        self.g.GdipDeletePen(p)
+
+    def police(self, taille, gras):
+        if (taille, gras) not in self.polices:
+            famille, police = c_void_p(), c_void_p()
+            self.g.GdipCreateFontFamilyFromName(ctypes.c_wchar_p("Segoe UI"), None, byref(famille))
+            self.g.GdipCreateFont(famille, c_float(taille), 1 if gras else 0, 2, byref(police))
+            self.polices[taille, gras] = police
+        return self.polices[taille, gras]
+
+    def format(self, une_ligne, centre):
+        f = c_void_p()
+        self.g.GdipCreateStringFormat(0x3000 if une_ligne else 0x2000, 0, byref(f))
+        self.g.GdipSetStringFormatTrimming(f, 3)
+        if centre:
+            self.g.GdipSetStringFormatAlign(f, 1)
+            self.g.GdipSetStringFormatLineAlign(f, 1)
+        return f
+
+    def texte(self, texte, x, y, l, h, couleur, taille=13, gras=False, une_ligne=True, centre=False):
+        f, b = self.format(une_ligne, centre), self.brosse(couleur)
+        zone = (c_float * 4)(x, y, l, h)
+        self.g.GdipDrawString(self.toile, ctypes.c_wchar_p(texte), c_int(-1), self.police(taille, gras), zone, f, b)
+        self.g.GdipDeleteBrush(b)
+        self.g.GdipDeleteStringFormat(f)
+
+    def largeur_texte(self, texte, taille=13, gras=False):
+        f, zone, boite = self.format(True, False), (c_float * 4)(0, 0, 2000, 100), (c_float * 4)()
+        self.g.GdipMeasureString(self.toile, ctypes.c_wchar_p(texte), c_int(-1), self.police(taille, gras), zone, f, boite, None, None)
+        self.g.GdipDeleteStringFormat(f)
+        return boite[2]
+
+    def finir(self):
+        self.g.GdipDeleteGraphics(self.toile)
+        self.g.GdipDisposeImage(self.image)
+        self.donnees = bytes(self.memoire)
+        self.memoire = None
+        return self
+
+    def pixels(self):
+        return self.donnees
+
+
+class Bulles:
+    def __init__(self, app, fabrique):
+        self.app = app
+        self.fabrique = fabrique
+        self.fenetre = self.pastille = None
+        self.liste = {}
+        self.cartes = []
+        self.zones = []
+        self.depliees = False
+        self.cle = self.cle_pastille = None
+        self.fondu = 0      # numero du fondu en cours : un nouveau remplace l'ancien
+        self.sort = False   # la bulle est en train de disparaitre
+
+    def fenetres(self):
+        return [f for f in (self.fenetre, self.pastille) if f and f.visible]
+
+    def recevoir(self, d):
+        """Une nouvelle du connecteur ; niveau "vu" : la discussion a ete lue."""
+        ident = str(d.get("id") or "discussion")
+        if any(ident == m["id"] for m in self.app.reglages["sourdine"]):
+            self.liste.pop(ident, None)
+            return
+        if d.get("niveau") == "vu":
+            if self.liste.get(ident, {}).get("niveau") in ("review", "failed"):
+                del self.liste[ident]
+            return
+        if d.get("niveau") == "retire":
+            self.liste.pop(ident, None)
+            return
+        if d.get("niveau") in PRIORITES:
+            duree = {"failed": 3600, "review": 7 * 86400}.get(d["niveau"], d.get("duree", 86400))
+            ancien = self.liste.get(ident, {})
+            complet = str(d.get("complet") or d.get("texte") or "")[:2500]
+            suite = ancien.get("niveau") in ("running", "waiting")
+            depuis = time.monotonic() - d["ecoule"] if "ecoule" in d else ancien["depuis"] if suite else time.monotonic()
+            self.liste[ident] = {"id": ident, "niveau": d["niveau"], "titre": str(d.get("titre") or ancien.get("titre") or "Discussion")[:120],
+                "texte": " ".join(str(d.get("texte") or LIBELLES[d["niveau"]]).split())[:300], "fin": time.monotonic() + duree,
+                "boutons": d.get("boutons"), "actions": [str(a)[:120] for a in d.get("actions") or []][-4:],
+                "question": d["niveau"] == "review" and complet.rstrip(" *»").endswith("?"), "complet": complet, "depuis": depuis,
+                "fichiers": [str(f)[:60] for f in d.get("fichiers") or []], "choix": choix_proposes(complet) if d["niveau"] == "review" else 0}
+            self.app.mini.nouvelle(self.liste[ident])
+
+    def informer(self, titre, texte, duree=8):
+        self.recevoir({"id": "info", "niveau": "info", "titre": titre, "texte": texte, "duree": duree})
+
+    def sourdine(self, n):
+        """Plus aucune bulle pour cette discussion, jusqu'a ce qu'on la reactive dans le menu."""
+        if n["id"].startswith("/chat/"):
+            self.app.regler("sourdine", self.app.reglages["sourdine"] + [{"id": n["id"], "titre": n["titre"][:50]}])
+        self.liste.pop(n["id"], None)
+
+    def fondre(self, vers):
+        """Apparition ou disparition en douceur, comme dans Codex."""
+        self.fondu += 1
+        numero, f, de, debut = self.fondu, self.fenetre, self.fenetre.opacite, time.monotonic()
+
+        def pas():
+            if numero != self.fondu or not f.visible:
+                return
+            t = min(1, (time.monotonic() - debut) / FONDU)
+            f.voiler(round(de + (vers - de) * (1 - (1 - t) ** 2)))
+            if t < 1:
+                self.app.root.after(15, pas)
+            elif not vers:
+                f.cacher()
+
+        pas()
+
+    def oublier(self):
+        self.liste.clear()
+        self.actualiser(time.monotonic())
+
+    def actualiser(self, maintenant):
+        for ident in [i for i, n in self.liste.items() if maintenant > n["fin"]]:
+            del self.liste[ident]
+        mascotte = self.app.mascotte()
+        tri = sorted(self.liste.values(), key=lambda n: (PRIORITES[n["niveau"]], -n["fin"]))
+        montrer = mascotte and tri and (self.app.reglages["bulles"] or tri[0]["niveau"] in ("info", "voix"))
+        if len(tri) < 2:
+            self.depliees = False
+        if not mascotte and self.app.mini.cote:
+            self.app.mini.fermer()
+        if montrer:
+            if not self.fenetre:
+                self.fenetre = self.fabrique(self.app.root)
+                self.fenetre.top.bind("<ButtonRelease-1>", self.clic)
+            nouvelle = not self.fenetre.visible or self.sort
+            if not self.fenetre.visible:
+                self.fenetre.opacite = 0
+            self.derriere = 0 if self.depliees else min(2, len(tri) - 1)
+            self.placer_cartes(tri[:4] if self.depliees else tri[:1], mascotte, maintenant)
+            if nouvelle:
+                self.sort = False
+                self.fondre(255)
+        elif self.fenetre and self.fenetre.visible:
+            self.cle = None
+            if not mascotte:
+                self.sort = False
+                self.fenetre.cacher()
+            elif not self.sort:
+                self.sort = True
+                self.fondre(0)
+        nombre = len([n for n in tri if n["niveau"] not in ("info", "voix")])
+        if mascotte and nombre and (nombre > 1 or not self.app.reglages["bulles"]):
+            if not self.pastille:
+                self.pastille = self.fabrique(self.app.root)
+                self.pastille.top.bind("<ButtonRelease-1>", self.clic_pastille)
+            niveau = next(n["niveau"] for n in tri if n["niveau"] not in ("info", "voix"))
+            if self.cle_pastille != (nombre, niveau):
+                self.cle_pastille = (nombre, niveau)
+                d = Dessin(24, 24)
+                d.rond(0.5, 0.5, 23, 23, 12, COULEURS[niveau], 0x40FFFFFF)
+                d.texte(str(nombre), 0, 0, 24, 24, 0xFFFFFFFF, 12, True, True, True)
+                self.image_pastille = d.finir()
+            x, y, l, h = mascotte
+            self.pastille.afficher(self.image_pastille, x + l - 6, y - 14)
+        elif self.pastille:
+            self.pastille.cacher()
+
+    def placer_cartes(self, cartes, mascotte, maintenant):
+        f = self.fenetre
+        souris = self.app.root.winfo_pointerxy()
+        survol = None
+        if f.visible:
+            for ident, x, y, l, h in self.cartes:
+                if x <= souris[0] - f.x < x + l and y <= souris[1] - f.y < y + h:
+                    survol = ident
+        roue = int(maintenant * 4) % 8 if any(n["niveau"] == "running" for n in cartes) else 0
+        clair = theme_clair() if self.cle is None else self.cle[0]
+        secondes = int(maintenant) if any(n["niveau"] in ("running", "waiting") for n in cartes) else 0
+        cle = (clair, survol, roue, secondes, str([n["fichiers"] for n in cartes]), self.derriere, tuple((n["id"], n["niveau"], n["titre"], n["texte"], str(n["boutons"]), str(n["actions"])) for n in cartes))
+        if cle != self.cle:
+            self.cle = cle
+            self.image = self.dessiner(cartes, survol, roue, clair)
+        x, y, l, h = mascotte
+        g, haut, d, bas = self.app.zone_travail(x + l // 2, y + h // 2)
+        px = min(max(x + l // 2 - LARGEUR // 2 - MARGE, g - MARGE + 8), d - LARGEUR - MARGE - 8)
+        py = y - self.image.hauteur + MARGE - 6
+        if py < haut - MARGE:
+            py = y + h - MARGE + 8
+        f.afficher(self.image, px, py)
+
+    def dessiner(self, cartes, survol, roue, clair):
+        fond, bord = (0xE6FFFFFF, 0x24000000) if clair else (0xE6202020, 0x1FFFFFFF)
+        encre, doux = (0xFF0D0D0D, 0xFF5D5D5D) if clair else (0xFFFFFFFF, 0xFFAFAFAF)
+        mesure = Dessin(1, 1)
+        plans = []
+        y = MARGE
+        for n in cartes:
+            deux = mesure.largeur_texte(n["texte"]) > LARGEUR - 76
+            niveau, vu = n["niveau"], survol == n["id"]
+            boutons = list(n["boutons"] or BOUTONS[niveau]) if n["boutons"] or vu or niveau == "waiting" or n["question"] else []
+            if n["choix"]:
+                boutons[:0] = [(str(i), "choix%d" % i) for i in range(1, n["choix"] + 1)]
+            elif n["question"]:
+                plan = re.search(r"\bplan\b", n["complet"], re.IGNORECASE)
+                boutons.insert(0, ("Valider le plan", "plan") if plan else ("Dire oui", "oui"))
+            if niveau == "waiting":
+                boutons.append(("Relire", "lire"))
+            elif niveau == "review" and boutons:
+                boutons.append(("Lire", "lire"))
+            if vu and n["id"].startswith("/chat/"):
+                boutons.append(("Sourdine", "sourdine"))
+            rangees, large = [], 0
+            for nom, action in boutons:
+                l = max(30, int(mesure.largeur_texte(nom, 12, True)) + 18)
+                if not rangees or large + l > LARGEUR - 56:
+                    rangees.append([])
+                    large = 0
+                rangees[-1].append((nom, action, l, large))
+                large += l + 6
+            details = list(n["actions"]) if vu or niveau == "waiting" else []
+            if n["fichiers"] and (vu or niveau == "review"):
+                k = len(n["fichiers"])
+                details.append("%d fichier%s modifié%s : %s" % (k, "s" * (k > 1), "s" * (k > 1), ", ".join(n["fichiers"])))
+            h = 14 + 18 + (36 if deux else 18) + 14 + 17 * len(details) + (4 + 30 * len(rangees) if rangees else 0)
+            plans.append((n, y, h, deux, rangees, details))
+            y += h + 6
+        mesure.finir()
+        d = Dessin(LARGEUR + 2 * MARGE, y - 6 + 6 * self.derriere + MARGE)
+        self.zones, self.cartes = [], []
+        for n, y, h, deux, rangees, details in plans:
+            x = MARGE
+            rayon = min(RAYON, h / 2)
+            for i in range(self.derriere, 0, -1):  # les autres bulles, empilees derriere
+                d.rond(x + 12 * i, y + 6 * i, LARGEUR - 24 * i, h, rayon, fond, bord)
+            for i in range(16, 0, -2):  # ombre : 0 3px 16px
+                d.rond(x - i, y - i + 3, LARGEUR + 2 * i, h + 2 * i, rayon + i, 0x04000000 if clair else 0x07000000)
+            d.rond(x + 0.5, y + 0.5, LARGEUR - 1, h - 1, rayon, fond, bord)
+            self.icone(d, n["niveau"], x + 20, y + 16, roue)
+            temps = duree_lisible(int(time.monotonic() - n["depuis"])) if n["niveau"] in ("running", "waiting") else ""
+            large = int(d.largeur_texte(temps, 11)) + 8 if temps else 0
+            d.texte(n["titre"], x + 44, y + 13, LARGEUR - 72 - large, 19, encre, 13, True)
+            if temps:
+                d.texte(temps, x + LARGEUR - 24 - large, y + 14, large + 4, 17, doux, 11)
+            d.texte(n["texte"], x + 44, y + 31, LARGEUR - 72, 37 if deux else 19, doux, 13, False, not deux)
+            for i, detail in enumerate(details):
+                d.texte("›  " + detail, x + 44, y + 33 + (36 if deux else 18) + 17 * i, LARGEUR - 72, 17, doux, 11)
+            for r, rangee in enumerate(rangees):
+                by = y + h - 38 - 30 * (len(rangees) - 1 - r)
+                for nom, action, l, decalage in rangee:
+                    bx = x + 44 + decalage
+                    principal = action in ("autoriser", "oui", "plan") or action == "repondre" and not n["question"]
+                    d.rond(bx, by, l, 26, 13, encre if principal else (0x18000000 if clair else 0x24FFFFFF))
+                    d.texte(nom, bx, by, l, 26, (0xFFFFFFFF if clair else 0xFF0D0D0D) if principal else encre, 12, True, True, True)
+                    self.zones.append((bx, by, l, 26, action, n))
+            if survol == n["id"]:
+                d.rond(x - 5, y - 5, 20, 20, 10, 0xFFFFFFFF if clair else 0xFF3A3A3A, bord)
+                d.traits([(x + 1.5, y + 1.5), (x + 8.5, y + 8.5)], encre)
+                d.traits([(x + 8.5, y + 1.5), (x + 1.5, y + 8.5)], encre)
+                self.zones.append((x - 5, y - 5, 20, 20, "fermer", n))
+            self.zones.append((x, y, LARGEUR, h, "ouvrir", n))
+            self.cartes.append((n["id"], x - 5, y - 5, LARGEUR + 5, h + 5))
+        return d.finir()
+
+    def icone(self, d, niveau, x, y, roue):
+        c = COULEURS[niveau]
+        if niveau == "running":
+            d.arc(x + 1, y + 1, 12, 0, 360, 0x408E8E8E)
+            d.arc(x + 1, y + 1, 12, roue * 45, 100, c)
+            return
+        d.rond(x, y, 14, 14, 7, c)
+        if niveau == "review":
+            d.traits([(x + 4, y + 7.3), (x + 6.2, y + 9.5), (x + 10, y + 5)], 0xFFFFFFFF, 1.6)
+        elif niveau == "voix":
+            d.rond(x + 5.5, y + 2.5, 3, 5.5, 1.5, 0xFFFFFFFF)
+            d.arc(x + 3.8, y + 2.8, 6.4, 20, 140, 0xFFFFFFFF, 1)
+            d.traits([(x + 7, y + 9.2), (x + 7, y + 11.2)], 0xFFFFFFFF, 1)
+        else:
+            d.texte("!" if niveau != "info" else "i", x - 1, y, 16, 14, 0xFFFFFFFF, 10, True, True, True)
+
+    def clic(self, e):
+        for x, y, l, h, action, n in self.zones:
+            if x <= e.x < x + l and y <= e.y < y + h:
+                if n["niveau"] == "voix":
+                    if action != "ouvrir":
+                        self.app.voix.action("voix_arreter" if action == "fermer" else action)
+                elif action == "fermer" or n["niveau"] == "info":
+                    self.liste.pop(n["id"], None)
+                elif action == "ouvrir":
+                    self.app.ouvrir_application(n["id"])
+                    if n["niveau"] in ("review", "failed"):
+                        self.liste.pop(n["id"], None)
+                elif action == "lire":
+                    self.app.mini.ouvrir(n["id"], "Répondre à « %s »" % n["titre"][:28])
+                    self.app.mini.montrer_apercu(n["titre"], n["complet"])
+                elif action == "plan" or action.startswith("choix"):
+                    self.app.piloter("envoyer", "Oui, applique ce plan." if action == "plan" else action[5:], n["id"])
+                    self.liste.pop(n["id"], None)
+                elif action == "sourdine":
+                    self.sourdine(n)
+                elif action == "oui":
+                    self.app.piloter("envoyer", "Oui", n["id"])
+                    self.liste.pop(n["id"], None)
+                elif action == "repondre":
+                    self.app.mini.ouvrir(n["id"], "Répondre à « %s »" % n["titre"][:28])
+                else:
+                    self.app.piloter(action, chat=n["id"])
+                self.actualiser(time.monotonic())
+                return
+
+    def clic_pastille(self, _):
+        if not self.app.reglages["bulles"]:
+            self.app.regler("bulles", True)
+        else:
+            self.depliees = not self.depliees
+        self.actualiser(time.monotonic())
+
+
+class MiniChat:
+    """Une petite barre pour ecrire dans France Student IA depuis le personnage.
+
+    On la deplace par sa poignee ; lachee au bord de l'ecran, elle s'y range en onglet.
+    """
+
+    def __init__(self, app):
+        self.app = app
+        self.top = None
+        self.chat = None
+        self.cote = None      # "gauche" ou "droite" : rangee au bord de l'ecran
+        self.fichiers = []
+        self.apercu = None    # la reponse affichee au-dessus de la barre
+        self.au_dessus = False
+        self.occupe = False   # un menu ou une fenetre de choix est ouvert
+
+    def ouvrir(self, chat=None, invite="Envoyer un message…"):
+        mascotte = self.app.mascotte()
+        if not mascotte:
+            return
+        if self.cote and not chat:
+            self.deplier()
+            return
+        self.fermer()
+        self.chat = chat
+        import menu
+        c = menu.theme("openai" if self.app.persos["openai"]["visible"] else "claude")
+        self.fond, self.encre, self.doux, self.accent = ("#%06x" % (c[n] & 0xFFFFFF) for n in ("fond", "encre", "doux", "accent"))
+        fond, doux = self.fond, self.doux
+        t = self.top = tk.Toplevel(self.app.root, bg=fond)
+        t.overrideredirect(True)
+        t.attributes("-topmost", True)
+        x, y, l, h = mascotte
+        g, haut, d, bas = self.app.zone_travail(x + l // 2, y + h // 2)
+        self.x = min(max(x + l // 2 - LARGEUR // 2, g + 16), d - LARGEUR - 16)
+        self.au_dessus = y + h + 48 >= bas
+        self.y = y - 48 if self.au_dessus else y + h + 8
+        self.barre = tk.Frame(t, bg=fond)
+        self.barre.pack(fill="both", expand=True)
+        self.jointes = tk.Label(self.barre, bg=fond, fg=doux, font=("Segoe UI", 8), anchor="w", cursor="hand2")
+        self.jointes.bind("<Button-1>", lambda e: self.joindre([], True))
+        ligne = tk.Frame(self.barre, bg=fond)
+        ligne.pack(side="bottom", fill="x")
+        poignee = tk.Label(ligne, text="⠿", bg=fond, fg=doux, font=("Segoe UI Symbol", 10), cursor="fleur")
+        poignee.pack(side="left", padx=(12, 0))
+        poignee.bind("<ButtonPress-1>", self.prendre)
+        poignee.bind("<B1-Motion>", self.bouger)
+        poignee.bind("<ButtonRelease-1>", self.lacher)
+        plus = tk.Label(ligne, text="+", bg=fond, fg=doux, font=("Segoe UI", 15), cursor="hand2")
+        plus.pack(side="left", padx=(4, 4))
+        plus.bind("<Button-1>", self.menu_plus)
+        self.envoi = tk.Label(ligne, text="➤", bg=fond, fg=self.accent, font=("Segoe UI Symbol", 13), cursor="hand2")
+        self.envoi.pack(side="right", padx=(4, 14))
+        self.envoi.bind("<Button-1>", self.envoyer)
+        recentes = tk.Label(ligne, text="↺", bg=fond, fg=doux, font=("Segoe UI Symbol", 13), cursor="hand2")
+        recentes.pack(side="right", padx=4)
+        recentes.bind("<Button-1>", self.historique)
+        self.texte = tk.StringVar(t)
+        self.vide = True
+        self.saisie = tk.Entry(ligne, textvariable=self.texte, bg=fond, fg=doux, insertbackground=self.encre, relief="flat", bd=0, font=("Segoe UI", 10))
+        self.saisie.pack(side="left", fill="both", expand=True, pady=6, ipady=3)
+        self.texte.set(invite)
+        self.saisie.icursor(0)
+        self.saisie.bind("<Key>", self.touche)
+        self.saisie.bind("<<Paste>>", self.coller)
+        self.saisie.bind("<Button-1>", lambda e: self.effacer_invite())
+        self.saisie.bind("<Return>", self.envoyer)
+        self.saisie.bind("<Escape>", lambda e: self.fermer())
+        self.onglet = tk.Label(t, bg=fond, fg=self.encre, font=("Segoe UI", 14), cursor="hand2")
+        self.onglet.bind("<Button-1>", lambda e: self.deplier())
+        self.onglet.bind("<Button-3>", lambda e: self.fermer())
+        t.bind("<FocusOut>", lambda e: t.after(150, self.verifier))
+        self.placer()
+        self.focus()
+        if chat is None:  # une reponse pas encore lue : on la montre et on y repond
+            prete = next((n for n in self.app.bulles.liste.values() if n["niveau"] == "review"), None)
+            if prete:
+                self.chat = prete["id"]
+                self.montrer_apercu(prete["titre"], prete["complet"])
+
+    def montrer_apercu(self, titre, texte):
+        if not self.top or self.cote:
+            return
+        if self.apercu:
+            self.apercu.destroy()
+        fond = self.fond
+        self.apercu = cadre = tk.Frame(self.barre, bg=fond)
+        cadre.pack(side="top", fill="both", expand=True)
+        tete = tk.Frame(cadre, bg=fond)
+        tete.pack(fill="x", padx=16, pady=(10, 4))
+        croix = tk.Label(tete, text="×", bg=fond, fg=self.doux, font=("Segoe UI", 12), cursor="hand2")
+        croix.pack(side="right")
+        croix.bind("<Button-1>", lambda e: self.cacher_apercu())
+        tk.Label(tete, text=titre[:36], bg=fond, fg=self.encre, font=("Segoe UI", 10, "bold"), anchor="w").pack(side="left", fill="x")
+        zone = self.zone_texte = tk.Text(cadre, height=1, wrap="word", bg=fond, fg=self.encre, relief="flat", bd=0, padx=16, font=("Segoe UI", 9), cursor="arrow")
+        zone.insert("1.0", re.sub(r" (?=(•|[1-9][.)]) )", "\n", texte))
+        zone.configure(state="disabled")
+        zone.pack(fill="both", expand=True)
+        self.placer()
+
+    def cacher_apercu(self):
+        if self.apercu:
+            self.apercu.destroy()
+            self.apercu = None
+            self.placer()
+
+    def nouvelle(self, bulle):
+        """La discussion affichee a du neuf : l'apercu suit."""
+        if self.top and self.apercu and bulle["id"] == self.chat and bulle["niveau"] in ("running", "review"):
+            self.montrer_apercu(bulle["titre"], bulle["complet"] or "Réflexion…")
+
+    def historique(self, e):
+        point = (e.x_root, e.y_root)
+        self.app.demander(["liste"], lambda chats: self.menu_historique(chats, point))
+
+    def menu_historique(self, chats, point):
+        if not self.top:
+            return
+        if not chats:
+            self.app.bulles.informer("Discussions récentes", "Aucune trouvée : ouvre le menu latéral de l'application.")
+            return
+        menu = tk.Menu(self.top, tearoff=0)
+        for chemin, titre in chats:
+            menu.add_command(label=titre[:45], command=lambda c=chemin, t=titre: self.choisir(c, t))
+        self.occupe = True
+        menu.tk_popup(*point)
+        self.occupe = False
+        if self.top:
+            self.focus()
+
+    def choisir(self, chat, titre):
+        self.chat = chat
+        if self.vide:
+            self.texte.set("Répondre à « %s »" % titre[:28])
+            self.saisie.icursor(0)
+        self.montrer_apercu(titre, "Lecture…")
+
+        def recu(donnees):
+            if self.top and self.chat == chat and self.apercu:
+                self.montrer_apercu(titre, (donnees or {}).get("texte") or "Lecture impossible.")
+
+        self.app.demander(["lire", chat], recu)
+
+    def focus(self):
+        self.top.focus_force()
+        self.saisie.focus_set()
+
+    def placer(self):
+        """Taille, position et coins arrondis (rayon 20, comme dans Codex ; 12 pour l'onglet)."""
+        l, h = ONGLET if self.cote else (LARGEUR, 40 + (18 if self.fichiers else 0) + (200 if self.apercu else 0))
+        y = self.y
+        if not self.cote:
+            _, haut, _, bas = self.app.zone_travail(self.x + 20, self.y)
+            y = max(haut + 8, min(y - (h - 40 if self.au_dessus else 0), bas - h - 8))
+        self.top.geometry("%dx%d+%d+%d" % (l, h, self.x, y))
+        self.top.update_idletasks()
+        u, g = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
+        u.GetParent.restype = g.CreateRoundRectRgn.restype = c_void_p
+        u.GetParent.argtypes = [c_void_p]
+        u.SetWindowRgn.argtypes = [c_void_p, c_void_p, c_int]
+        rond = 24 if self.cote else 40
+        gauche, droite = (-rond if self.cote == "gauche" else 0), (l + rond if self.cote == "droite" else l)
+        u.SetWindowRgn(u.GetParent(self.top.winfo_id()), g.CreateRoundRectRgn(gauche, 0, droite + 1, h + 1, rond, rond), 1)
+
+    def prendre(self, e):
+        self.y, self.au_dessus = self.top.winfo_y(), False
+        self.prise = (e.x_root - self.x, e.y_root - self.y)
+
+    def bouger(self, e):
+        self.x, self.y = e.x_root - self.prise[0], e.y_root - self.prise[1]
+        self.top.geometry("+%d+%d" % (self.x, self.y))
+
+    def lacher(self, e):
+        g, haut, d, bas = self.app.zone_travail(e.x_root, e.y_root)
+        self.y = min(max(self.y, haut + 16), bas - ONGLET[1] - 16)
+        if self.x < g + 8 or self.x + LARGEUR > d - 8:
+            self.ranger("gauche" if self.x < g + 8 else "droite", g, d)
+        else:
+            self.placer()
+
+    def ranger(self, cote, g, d):
+        self.cacher_apercu()
+        self.cote = cote
+        self.bords = (g, d)
+        self.x = g if cote == "gauche" else d - ONGLET[0]
+        self.barre.pack_forget()
+        self.onglet.configure(text="›" if cote == "gauche" else "‹")
+        self.onglet.pack(fill="both", expand=True)
+        self.placer()
+
+    def deplier(self):
+        g, d = self.bords
+        self.x = g + 16 if self.cote == "gauche" else d - LARGEUR - 16
+        self.cote = None
+        self.onglet.pack_forget()
+        self.barre.pack(fill="both", expand=True)
+        self.placer()
+        self.focus()
+
+    def menu_plus(self, e):
+        menu = tk.Menu(self.top, tearoff=0)
+        menu.add_command(label="Joindre des fichiers…", command=self.choisir_fichiers)
+        menu.add_command(label="Capturer l'écran", command=self.capturer)
+        menu.add_command(label="Joindre l'image copiée", command=lambda: self.coller(None, True))
+        menu.add_separator()
+        menu.add_command(label="Nouvelle discussion", command=lambda: (self.fermer(), self.app.piloter("nouveau")))
+        self.occupe = True
+        menu.tk_popup(e.x_root, e.y_root)
+        self.occupe = False
+        if self.top:
+            self.focus()
+
+    def choisir_fichiers(self):
+        self.occupe = True
+        choix = filedialog.askopenfilenames(parent=self.top, title="Joindre des fichiers")
+        self.occupe = False
+        if self.top:
+            self.joindre(choix)
+
+    def capturer(self):
+        """Photo de l'ecran ou se trouve la barre, sans la barre."""
+        import capture
+        zone = self.app.zone_travail(self.x + 20, self.y + 20, True)
+        self.occupe = True
+        self.top.withdraw()
+        self.top.update()
+        time.sleep(0.2)
+        chemin = capture.capturer(*zone)
+        self.top.deiconify()
+        self.occupe = False
+        self.joindre([chemin] if chemin else [])
+
+    def coller(self, _=None, prevenir=False):
+        import capture
+        chemin = capture.image_copiee()
+        if chemin:
+            self.joindre([chemin])
+            return "break"
+        if prevenir:
+            self.app.bulles.informer("Aucune image copiée", "Fais Windows+Maj+S, puis réessaie.")
+        else:
+            self.effacer_invite()
+
+    def joindre(self, chemins, vider=False):
+        self.fichiers = [] if vider else list(dict.fromkeys(self.fichiers + list(chemins)))[:10]
+        if self.fichiers:
+            noms = ", ".join(os.path.basename(c) for c in self.fichiers)
+            self.jointes.configure(text="×  " + (noms if len(noms) < 48 else noms[:47] + "…"))
+            self.jointes.pack(side="top", fill="x", padx=16)
+            self.envoi.configure(fg=self.accent)
+        else:
+            self.jointes.pack_forget()
+        self.placer()
+        self.focus()
+
+    def effacer_invite(self):
+        if self.vide:
+            self.vide = False
+            self.texte.set("")
+            self.saisie.configure(fg=self.encre)
+            self.envoi.configure(fg=self.accent)
+
+    def touche(self, e):
+        if e.char and e.char.isprintable():
+            self.effacer_invite()
+
+    def verifier(self):
+        if self.top and not self.occupe and not self.cote and not self.fichiers and not self.apercu and self.top.focus_displayof() is None and (self.vide or not self.texte.get().strip()):
+            self.fermer()
+
+    def envoyer(self, _=None):
+        texte = "" if self.vide else self.texte.get().strip()
+        if texte or self.fichiers:
+            chat, fichiers = self.chat, self.fichiers
+            self.fermer()
+            self.app.piloter("envoyer", texte, chat, fichiers)
+        return "break"
+
+    def fermer(self):
+        self.cote = None
+        self.fichiers = []
+        self.apercu = None
+        if self.top:
+            self.top.destroy()
+            self.top = None
