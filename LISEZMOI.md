@@ -6,6 +6,10 @@ Ce petit programme affiche deux personnages sur ton bureau Windows :
 - **Codex** (OpenAI) : le petit nuage bleu avec `>_` sur le visage.
   Dans les adresses et les dossiers, son nom reste `openai`.
 
+> **Projet indépendant et non officiel.** Il n'est affilié ni à Anthropic, ni
+> à OpenAI, ni aux développeurs de France Student IA. Il ne remplace, ne
+> modifie et n'est distribué par aucune de ces applications.
+
 Les réglages sont dans le menu du **clic droit** sur le personnage. Il est posé sur un fond transparent, reste au-dessus des autres
 fenêtres et ne bloque pas les clics autour de lui.
 
@@ -13,17 +17,24 @@ fenêtres et ne bloque pas les clics autour de lui.
 
 ## Installation et mises à jour
 
-L'installation nécessite **Windows** et **Python 3 avec Tkinter**. Après la
-publication d'une première release GitHub, ouvre PowerShell et lance :
+L'installation nécessite **Windows**, une connexion Internet et **Python 3
+avec Tkinter**. La première version stable est publiée sur GitHub. Ouvre
+PowerShell ou Windows Terminal, colle cette commande et appuie sur Entrée :
 
 ```powershell
 irm https://raw.githubusercontent.com/leo51500/Claude-Code/main/installer.ps1 | iex
 ```
 
-Le programme s'installe dans ton profil Windows, ajoute un raccourci au menu
-Démarrer et sur le bureau, installe sa dépendance et démarre avec Windows.
-Aucun droit administrateur n'est nécessaire. Pour vérifier le script avant de
-l'exécuter, télécharge `installer.ps1` depuis le dépôt et lis-le.
+Pas besoin de télécharger, d'extraire ni d'ouvrir manuellement un fichier :
+la commande récupère et exécute le script public [installer.ps1](installer.ps1).
+Celui-ci télécharge la dernière release, installe la dépendance nécessaire,
+ajoute un raccourci au menu Démarrer et sur le bureau, et configure le
+démarrage avec Windows. Aucun droit administrateur n'est nécessaire.
+
+Cette commande exécute un script téléchargé depuis le dépôt. Tu peux consulter
+son contenu avant de la lancer. Si Python n'est pas installé, installe Python 3
+depuis <https://www.python.org/downloads/> en incluant Tcl/Tk et en cochant
+« Add Python to PATH », puis relance la commande.
 
 À chaque démarrage, le programme vérifie les releases stables du dépôt GitHub.
 Si une version plus récente est publiée, il la télécharge, l'installe et

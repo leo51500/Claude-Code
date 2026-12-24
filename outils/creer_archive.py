@@ -5,8 +5,10 @@ import zipfile
 
 RACINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FICHIERS = (
+    "README.md",
     "VERSION",
     "LISEZMOI.md",
+    "installer.ps1",
     "lancer.bat",
     "lancer_connecteur.bat",
     "lancer_test.bat",
@@ -46,7 +48,8 @@ def creer_archive(sortie):
 
     with zipfile.ZipFile(sortie, "w", zipfile.ZIP_DEFLATED) as archive:
         for chemin in chemins:
-            archive.write(chemin, os.path.relpath(chemin, RACINE))
+            nom_archive = os.path.relpath(chemin, RACINE).replace(os.sep, "/")
+            archive.write(chemin, nom_archive)
 
 
 if __name__ == "__main__":
