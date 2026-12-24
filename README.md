@@ -1,5 +1,7 @@
 # Compagnon-France-Student-IA Non officiel
 
+![Compagnon IA : Claude, Codex, Mistral et Mistral Large](docs/apercu.png)
+
 Un petit compagnon Windows qui affiche **Claude** (orange), **Codex** (OpenAI,
 bleu) et le chat de **Mistral** sur le bureau. Il suit localement l'activité de la fenêtre
 France Student IA et anime le personnage correspondant au modèle utilisé.
@@ -19,6 +21,12 @@ d'origine : les autres (pelote, ordinateur, sieste…) sont dessinées pour ce p
 dans `outils/animations_mistral.py`. Plusieurs idées de scènes viennent de
 [Mistral T3](https://github.com/heylyfe/mistral-t3), de heylyfe (licence MIT) ;
 ses dessins ne sont pas repris. Projet non affilié à Mistral AI.
+
+## Les personnages
+
+| Claude (Clawd) | Codex (OpenAI) | Mistral | Mistral Large |
+| --- | --- | --- | --- |
+| ![Claude](docs/claude.gif) | ![Codex](docs/openai.gif) | ![Mistral](docs/mistral.gif) | ![Mistral Large](docs/mistral_large.gif) |
 
 ## Installer en une commande
 
