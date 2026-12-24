@@ -1358,10 +1358,38 @@ class Application:
 def main():
     app = Application()
     app.masque = app.reglages["demande"]
-    if "--cache" in sys.argv:  # lance par lanceur.pyw : cache jusqu'a l'ouverture de l'app
+    if "--installation-maj" in sys.argv:
+        index = sys.argv.index("--installation-maj")
+        if len(sys.argv) != index + 3:
+            raise ValueError("Les marqueurs de mise à jour sont absents.")
+        marqueur_pret, marqueur_termine = sys.argv[index + 1:index + 3]
+        afficher_installation_mise_a_jour(app)
+        app.bulles.actualiser(time.monotonic())
+        app.root.update()
+        with open(marqueur_pret, "w", encoding="ascii"):
+            pass
+
+        def attendre_fin():
+            if os.path.isfile(marqueur_termine):
+                app.quitter()
+            else:
+                app.root.after(200, attendre_fin)
+
+        app.root.after(200, attendre_fin)
+    elif "--cache" in sys.argv:  # lance par lanceur.pyw : cache jusqu'a l'ouverture de l'app
         app.cacher("claude")
         app.bulles.oublier()
     app.root.mainloop()
+
+
+def afficher_installation_mise_a_jour(app):
+    app.masque = False
+    app.changer_etat("claude", "travail")
+    app.bulles.informer(
+        "Mise à jour",
+        "Installation de la mise à jour en cours",
+        3600,
+    )
 
 
 if __name__ == "__main__":

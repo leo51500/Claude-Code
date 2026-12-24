@@ -38,9 +38,11 @@ depuis <https://www.python.org/downloads/> en incluant Tcl/Tk et en cochant
 
 À chaque démarrage, le programme vérifie les releases stables du dépôt GitHub.
 Si une version plus récente est publiée, il la télécharge, l'installe et
-l'applique après la fermeture du compagnon. La nouvelle version démarre à
-l'ouverture suivante. Une connexion Internet est nécessaire pour cette
-vérification ; en cas d'indisponibilité, la version déjà installée démarre.
+l'affiche avec le personnage au travail et le message « Installation de la mise
+à jour en cours ». L'installation s'applique après la fermeture du compagnon ;
+la nouvelle version démarre à l'ouverture suivante. Une connexion Internet
+est nécessaire pour cette vérification ; en cas d'indisponibilité, la version
+déjà installée démarre.
 
 ### Publier une mise à jour
 

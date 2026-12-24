@@ -62,6 +62,7 @@ def verifier_mise_a_jour(racine):
     )
 
     temporaire = None
+    marqueur_termine = None
     try:
         with open(VERSION, "r", encoding="ascii") as fichier:
             version_locale = _version_tuple(fichier.read())
@@ -107,6 +108,22 @@ def verifier_mise_a_jour(racine):
         if not os.path.isfile(NOM_SCRIPT_MAJ):
             raise FileNotFoundError(NOM_SCRIPT_MAJ)
 
+        marqueur_pret = os.path.join(temporaire, "affichage_pret")
+        marqueur_termine = os.path.join(temporaire, "installation_terminee")
+        affichage = subprocess.Popen(
+            [
+                sys.executable,
+                os.path.join(staging, "compagnon.pyw"),
+                "--installation-maj",
+                marqueur_pret,
+                marqueur_termine,
+            ],
+            cwd=staging,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=0x08000000,
+        )
         subprocess.Popen(
             [
                 "powershell.exe",
@@ -123,6 +140,12 @@ def verifier_mise_a_jour(racine):
                 staging,
                 "-TemporaryRoot",
                 temporaire,
+                "-StatusPid",
+                str(affichage.pid),
+                "-ReadyMarker",
+                marqueur_pret,
+                "-CompleteMarker",
+                marqueur_termine,
                 "-ParentPid",
                 str(os.getpid()),
                 "-PythonExe",
@@ -143,5 +166,11 @@ def verifier_mise_a_jour(racine):
         json.JSONDecodeError,
         zipfile.BadZipFile,
     ) as erreur:
+        if marqueur_termine and temporaire and os.path.isdir(temporaire):
+            try:
+                with open(marqueur_termine, "w", encoding="ascii"):
+                    pass
+            except OSError as erreur_marqueur:
+                logging.warning("Fermeture de l'affichage de mise à jour impossible : %s", erreur_marqueur)
         logging.warning("Mise à jour automatique indisponible : %s", erreur)
         return False

@@ -15,6 +15,7 @@ import queue
 import shutil
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 import urllib.request
 
@@ -438,6 +439,30 @@ def etape_3():
 
     # "termine" revient bien a "attente" pour Claude.
     noter(app.persos["claude"]["etat"] != "termine", "Claude n'est pas bloque sur termine")
+
+    etat_claude = app.persos["claude"]["etat"]
+    info_initiale = app.bulles.liste.get("info")
+    masque_initial = app.masque
+    try:
+        compagnon.afficher_installation_mise_a_jour(app)
+        app.bulles.actualiser(time.monotonic())
+        info = app.bulles.liste.get("info", {})
+        noter(
+            info.get("texte") == "Installation de la mise à jour en cours",
+            "message d'installation de la mise à jour affiché",
+        )
+        noter(
+            app.persos["claude"]["visible"] and app.persos["claude"]["etat"] == "travail",
+            "animation de travail pendant l'installation de la mise à jour",
+        )
+    finally:
+        if info_initiale is None:
+            app.bulles.liste.pop("info", None)
+        else:
+            app.bulles.liste["info"] = info_initiale
+        app.masque = masque_initial
+        app.changer_etat("claude", etat_claude)
+        app.bulles.actualiser(time.monotonic())
 
     try:
         tester_reglages()
