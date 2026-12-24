@@ -18,7 +18,6 @@ import math
 import os
 import queue
 import random
-import shutil
 import struct
 import subprocess
 import sys
@@ -51,16 +50,38 @@ NB_PORTS = 20
 TAILLE_CASE = SOL = UNITE = 0
 
 
-def lire_taille():
+def facteur_taille(cle, taille):
+    if taille == 0:
+        return 16 / 55 if cle == "claude" else 112 / 192
+    return float(taille)
+
+
+def lire_taille(taille=1):
     """Pixels par case du dessin de Clawd, sous ses pieds, et par unite de clawd_vol."""
     global TAILLE_CASE, SOL, UNITE
     try:
         with open(os.path.join(DOSSIER_OFFICIEL, "taille.json"), "r", encoding="utf-8") as f:
-            taille = json.load(f)
-    except (OSError, ValueError):
-        taille = {"case": 5, "sol": 8}
-    TAILLE_CASE, SOL = taille["case"], taille["sol"]
+            donnees = json.load(f)
+        case, sol = float(donnees["case"]), float(donnees["sol"])
+        if case <= 0 or sol < 0:
+            raise ValueError("Taille d'images invalide.")
+    except (OSError, ValueError, KeyError, TypeError):
+        case, sol = 5, 8
+
+    source_claude = case / 5
+    source_codex = 112 / 192 if abs(case - 16 / 11) < 1e-6 else case / 5
+    cibles = {
+        "claude": facteur_taille("claude", taille),
+        "openai": facteur_taille("openai", taille),
+    }
+    facteurs = {
+        "claude": cibles["claude"] / source_claude,
+        "openai": cibles["openai"] / source_codex,
+    }
+    TAILLE_CASE = case * facteurs["claude"]
+    SOL = math.ceil(sol * facteurs["claude"])
     UNITE = TAILLE_CASE / clawd_vol.CASE
+    return {"cibles": cibles, "facteurs": facteurs}
 
 
 lire_taille()
@@ -92,6 +113,13 @@ ETATS_CODEX = ("pret", "besoin", "marche_droite", "marche_gauche", "salut", "sau
 
 # Animations propres a Clawd : clic, sommeil, reveil.
 ETATS_CLAWD = ("ordinateur", "sieste", "etirement")
+ETATS_FALLBACK = {
+    ("claude", "ordinateur"): "travail",
+    ("claude", "sieste"): "attente",
+    ("claude", "etirement"): "attente",
+    ("openai", "besoin"): "salut",
+    ("openai", "saut"): "termine",
+}
 SOMMEIL_APRES = 60    # secondes sans clavier ni souris
 IMMOBILE_APRES = 120  # secondes de sommeil avant de ne plus bouger
 
@@ -212,6 +240,21 @@ class Image:
         return zlib.decompress(self.donnees)
 
 
+def redimensionner_image(image, facteur):
+    largeur = max(1, round(image.largeur * facteur))
+    hauteur = max(1, round(image.hauteur * facteur))
+    source = image.pixels()
+    pixels = bytearray(largeur * hauteur * 4)
+    for y in range(hauteur):
+        source_y = y * image.hauteur // hauteur
+        for x in range(largeur):
+            source_x = x * image.largeur // largeur
+            debut_source = (source_y * image.largeur + source_x) * 4
+            debut_cible = (y * largeur + x) * 4
+            pixels[debut_cible:debut_cible + 4] = source[debut_source:debut_source + 4]
+    return Image(largeur, hauteur, zlib.compress(pixels))
+
+
 def lire_image(chemin):
     if chemin.endswith(".png"):
         return lire_png(chemin)
@@ -222,12 +265,13 @@ def lire_image(chemin):
 class Planche:
     """Une animation. Les images sont chargees a la demande, puis liberees."""
 
-    def __init__(self, chemins, durees, reprise=None, officielle=False, sol=None):
+    def __init__(self, chemins, durees, reprise=None, officielle=False, sol=None, facteur=1.0):
         self.sol = SOL if sol is None else sol
         self.chemins = chemins
         self.durees = durees
         self.reprise = reprise  # etape ou la boucle recommence (None : pas de boucle)
         self.officielle = officielle
+        self.facteur = facteur
         self.cache = {}
 
     def __len__(self):
@@ -236,8 +280,11 @@ class Planche:
     def __getitem__(self, index):
         chemin = self.chemins[index]
         if chemin not in self.cache:
-            self.cache[chemin] = lire_image(chemin)
-            self.cache[chemin].sol = self.sol
+            image = lire_image(chemin)
+            if self.facteur != 1.0:
+                image = redimensionner_image(image, self.facteur)
+            image.sol = self.sol
+            self.cache[chemin] = image
         return self.cache[chemin]
 
     def duree(self, index):
@@ -498,12 +545,12 @@ class Application:
 
     # ------------------------------------------------------------------ images
     def charger_images(self):
-        lire_taille()
+        echelles = lire_taille(self.reglages.get("taille", 1))
         self.largeur_case = self.hauteur_case = 1
         for cle in NOMS:
             self.images[cle] = {}
             for etat in [nom for nom, _ in ETATS] + list(ETATS_CODEX + ETATS_CLAWD) + self.animations(cle):
-                planche = self.lire_planche(cle, etat)
+                planche = self.lire_planche(cle, etat, echelles)
                 if planche:
                     self.images[cle][etat] = planche
             self.largeur_case = max(self.largeur_case, self.images[cle]["attente"][0].largeur)
@@ -520,20 +567,33 @@ class Application:
         noms = sorted(os.listdir(dossier)) if os.path.isdir(dossier) else []
         return [nom[:-5] for nom in noms if nom.startswith("jeu_") and nom.endswith(".json")]
 
-    def lire_planche(self, cle, etat):
+    def lire_planche(self, cle, etat, echelles):
         dossier = self.dossier_officiel(cle)
         try:
             with open(os.path.join(dossier, etat + ".json"), "r", encoding="utf-8") as f:
                 donnees = json.load(f)
             chemins = [os.path.join(dossier, nom) for nom in donnees["images"]]
             if chemins and all(os.path.exists(chemin) for chemin in set(chemins)):
-                return Planche(chemins, donnees["ms"], donnees["reprise"], True, donnees.get("sol"))
+                facteur = echelles["facteurs"][cle]
+                sol = donnees.get("sol")
+                if sol is not None:
+                    sol = math.ceil(sol * facteur)
+                return Planche(
+                    chemins, donnees["ms"], donnees["reprise"], True, sol, facteur
+                )
         except (OSError, ValueError, KeyError):
             pass
-        dossier = os.path.join(DOSSIER_IMAGES, cle, etat)
+        source_etat = ETATS_FALLBACK.get((cle, etat), etat)
+        dossier = os.path.join(DOSSIER_IMAGES, cle, source_etat)
         noms = sorted(os.listdir(dossier)) if os.path.isdir(dossier) else []
         chemins = [os.path.join(dossier, nom) for nom in noms if nom.lower().endswith(".png")]
-        return Planche(chemins, [duree_image(cle, etat, i) * 1000 for i in range(len(chemins))])
+        facteur = echelles["cibles"][cle]
+        return Planche(
+            chemins,
+            [duree_image(cle, source_etat, i) * 1000 for i in range(len(chemins))],
+            sol=math.ceil(8 * facteur),
+            facteur=facteur,
+        )
 
     # ---------------------------------------------------------------- fenetres
     def construire_fenetres(self):
@@ -823,20 +883,11 @@ class Application:
         threading.Thread(target=travailler, daemon=True).start()
 
     def changer_taille(self, taille):
-        """Refait les images a la nouvelle taille, puis les echange d'un coup."""
-        self.bulles.informer("Changement de taille", "Encore quelques secondes…", 60)
-        neuf = DOSSIER_OFFICIEL + "_neuf"
-
-        def travailler():
-            try:
-                r = subprocess.run([sys.executable, os.path.join(DOSSIER, "outils", "importer_officiel.py"), str(taille), neuf],
-                    capture_output=True, creationflags=0x08000000, timeout=300)
-                pret = r.returncode == 0
-            except (OSError, subprocess.SubprocessError):
-                pret = False
-            self.file_evenements.put([{"taille": taille, "pret": pret}])
-
-        threading.Thread(target=travailler, daemon=True).start()
+        """Applique la taille choisie aux images chargees depuis leur source."""
+        if self.reglages["taille"] == taille:
+            return
+        self.regler("taille", taille)
+        self.recharger()
 
     def recharger(self):
         """Nouvelles images (autre taille ou autre personnage), sans changer l'etat."""
@@ -1098,18 +1149,6 @@ class Application:
                                 self.mini.texte.set(evt["texte"])
                             if evt["fichiers"]:
                                 self.mini.joindre(evt["fichiers"])
-                continue
-            if "taille" in evt:
-                neuf, vieux = DOSSIER_OFFICIEL + "_neuf", DOSSIER_OFFICIEL + "_vieux"
-                self.bulles.liste.pop("info", None)
-                if evt["pret"]:
-                    os.rename(DOSSIER_OFFICIEL, vieux)
-                    os.rename(neuf, DOSSIER_OFFICIEL)
-                    shutil.rmtree(vieux, ignore_errors=True)
-                    self.regler("taille", evt["taille"])
-                    self.recharger()
-                else:
-                    self.bulles.informer("Taille inchangée", "Je n'ai pas pu refaire les images.", 12)
                 continue
             personnage = str(evt.get("personnage", "lesdeux")).strip().lower()
             etat = str(evt.get("etat", "attente")).strip().lower()

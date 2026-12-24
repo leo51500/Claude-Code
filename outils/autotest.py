@@ -269,26 +269,36 @@ def tester_reglages():
         )
 
         with tempfile.TemporaryDirectory(dir=DOSSIER_ESSAI) as dossier:
-            officiel = os.path.join(dossier, "images_officielles")
-            os.mkdir(officiel)
-            compagnon.DOSSIER_OFFICIEL = officiel
-            app.recharger = lambda: None
+            compagnon.DOSSIER_OFFICIEL = os.path.join(dossier, "images_officielles")
+            app.recharger = recharger
+            app.regler("taille", 1)
+            app.recharger()
+            largeur_claude = app.images["claude"]["attente"][0].largeur
+            largeur_codex = app.images["openai"]["attente"][0].largeur
             for taille, _ in tailles:
-                os.mkdir(officiel + "_neuf")
-                app.appliquer_evenements([{"taille": taille, "pret": True}])
-                noter(
-                    app.reglages["taille"] == taille
-                    and os.path.isdir(officiel)
-                    and not os.path.exists(officiel + "_neuf")
-                    and not os.path.exists(officiel + "_vieux"),
-                    "installation complète de la taille %s" % taille,
+                app.changer_taille(taille)
+                facteur_claude = compagnon.facteur_taille("claude", taille)
+                facteur_codex = compagnon.facteur_taille("openai", taille)
+                dimensions = (
+                    app.images["claude"]["attente"][0].largeur,
+                    app.images["openai"]["attente"][0].largeur,
                 )
-            taille_actuelle = app.reglages["taille"]
-            app.appliquer_evenements([{"taille": 1, "pret": False}])
-            noter(
-                app.reglages["taille"] == taille_actuelle,
-                "un échec de génération conserve la taille actuelle",
-            )
+                attendues = (
+                    round(largeur_claude * facteur_claude),
+                    round(largeur_codex * facteur_codex),
+                )
+                dossier_cree = os.path.exists(compagnon.DOSSIER_OFFICIEL)
+                redimensionnement_ok = (
+                    app.reglages["taille"] == taille
+                    and dimensions == attendues
+                    and not dossier_cree
+                )
+                message = "redimensionnement sans images officielles, taille %s" % taille
+                if not redimensionnement_ok:
+                    message += " (%r au lieu de %r, dossier créé: %s)" % (
+                        dimensions, attendues, dossier_cree
+                    )
+                noter(redimensionnement_ok, message)
 
         with open(compagnon.FICHIER_REGLAGES, "r", encoding="utf-8") as fichier:
             enregistres = json.load(fichier)
@@ -333,6 +343,13 @@ def etape_1():
     for cle in compagnon.NOMS:
         for etat, _ in compagnon.ETATS:
             noter(bool(app.images.get(cle, {}).get(etat)), "images %s/%s" % (cle, etat))
+    for cle, etats in (
+        ("claude", compagnon.ETATS_CLAWD),
+        ("openai", compagnon.ETATS_CODEX),
+    ):
+        for etat in etats:
+            planche = app.images.get(cle, {}).get(etat)
+            noter(bool(planche and len(planche)), "animation %s/%s disponible" % (cle, etat))
 
     # 2. Les fenetres existent et gardent leur vraie transparence.
     noter(all(f.u.GetWindowLongW(f.hwnd, -20) & 0x80000 for f in app.fenetres.values()), "fenetres transparentes")
@@ -428,14 +445,30 @@ def etape_3():
         noter(False, "exception pendant les tests des réglages : %r" % (e,))
 
     # Les deux menus du mini-chat utilisent le style du compagnon.
+    app.fenetres["claude"].top.event_generate(
+        "<ButtonRelease-3>", x=2, y=2
+    )
+    noter(
+        app.menu.ouvert and app.menu.fenetre and app.menu.fenetre.visible,
+        "un clic droit ouvre le menu principal",
+    )
+    if app.menu.ouvert:
+        app.menu.changer("reglages")
+        noter(
+            any(ligne[1] == "Taille" for ligne in app.menu.lignes()),
+            "le menu ouvert donne accès à la taille",
+        )
+    app.menu.fermer()
+
     app.mini.ouvrir()
     if app.mini.top:
         x, y = app.root.winfo_pointerxy()
         app.mini.menu_historique([("discussion-test", "Discussion de test")], (x, y))
+        app.root.update_idletasks()
         noter(
             app.mini.menu_contextuel is not None
             and app.mini.menu_contextuel.winfo_class() == "Toplevel",
-            "menu des discussions au thème du compagnon",
+            "menu des discussions au thème du compagnon qui reste ouvert",
         )
         app.mini.fermer_menu()
         app.mini.menu_plus(Souris(x, y, 0))

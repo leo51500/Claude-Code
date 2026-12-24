@@ -174,7 +174,9 @@ ton usage personnel, ne les publie pas avec le projet.
 
 - Les recopier (après une mise à jour, par exemple) :
   `python outils/importer_officiel.py` (il faut Pillow).
-- Changer la taille : clic droit sur le personnage, puis **Taille**.
+- Changer la taille : clic droit sur le personnage, puis **Taille**. Les images
+  sont redimensionnées à l'affichage, sans dépendre de Pillow ou d'une autre
+  application installée.
 - Revenir aux dessins du dossier `images/` : renomme `images_officielles/`,
   puis relance le compagnon.
 
