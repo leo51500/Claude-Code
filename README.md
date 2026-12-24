@@ -50,14 +50,15 @@ l'accessibilité Windows ; il n'envoie pas le contenu des conversations à ce
 dépôt. Une connexion Internet sert à vérifier les releases GitHub et à
 télécharger les mises à jour.
 
-À chaque démarrage, il installe automatiquement une release plus récente si
-elle est disponible. La version publiée se trouve dans
+Au démarrage, il installe automatiquement une release plus récente. Ensuite, il
+vérifie toutes les 5 minutes et la propose avec un bouton **Mettre à jour**. La version publiée se trouve dans
 [Releases](https://github.com/leo51500/Compagnon-France-Student-IA-Non-Officiel/releases).
 Un simple push de code sur GitHub ne crée pas de release : pour distribuer une
 mise à jour, il faut publier un nouveau tag `v*`. Les installations la
 téléchargent ensuite au démarrage et l'appliquent après la fermeture du
 compagnon.
 
-Pour arrêter le compagnon : clic droit sur un personnage → **Fermer le
-compagnon**. Pour le guide complet, les réglages et le dépannage, consulte
+Pour cacher le compagnon : clic droit → **Cacher dans l'application**. Un petit
+bout reste sur le bord droit de France Student IA : clique dessus pour le
+remontrer, ou clic droit dessus → **Arrêter complètement**. Pour le guide complet, les réglages et le dépannage, consulte
 [LISEZMOI.md](LISEZMOI.md).

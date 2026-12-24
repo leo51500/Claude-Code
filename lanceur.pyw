@@ -25,6 +25,8 @@ def verifier_mise_a_jour():
     sys.path.insert(0, ICI)
     import mise_a_jour
 
+    os.environ.pop("COMPAGNON_PERSO", None)
+    os.environ["COMPAGNON_DONNEES"] = ICI
     return mise_a_jour.verifier_mise_a_jour(ICI)
 
 
@@ -68,12 +70,27 @@ def lancer_moteur():
         return False
 
 
+def montrer_ancien():
+    """Deja lance : le raccourci « Compagnon IA » le fait simplement reapparaitre."""
+    for port in range(8765, 8785):
+        base = "http://127.0.0.1:%d/" % port
+        try:
+            with OUVRIR(base, timeout=0.4) as reponse:
+                donnees = json.loads(reponse.read().decode("utf-8"))
+            if isinstance(donnees, dict) and "etats" in donnees:
+                OUVRIR(base + "montrer", timeout=2).close()
+                return
+        except Exception:
+            continue
+
+
 def main():
     # Un seul lanceur a la fois. "verrou" doit rester en vie jusqu'a la fin.
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateMutexW.restype = ctypes.c_void_p
     verrou = kernel32.CreateMutexW(None, False, "CompagnonFranceStudentIA")
     if not verrou or ctypes.get_last_error() == DEJA_LANCE:
+        montrer_ancien()
         return
 
     if verifier_mise_a_jour():

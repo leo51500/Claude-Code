@@ -44,6 +44,15 @@ def _chemin_dans(dossier, chemin):
     return os.path.commonpath((racine, cible)) == racine
 
 
+def version_plus_recente():
+    """La version publiee si elle est plus recente que celle-ci (ex. "0.2.0"), sinon None."""
+    with open(VERSION, "r", encoding="ascii") as fichier:
+        locale = _version_tuple(fichier.read())
+    release = _demander_json("https://api.github.com/repos/%s/%s/releases/latest" % (PROPRIETAIRE, DEPOT))
+    distante = _version_tuple(release["tag_name"])
+    return ".".join(map(str, distante)) if distante > locale else None
+
+
 def verifier_mise_a_jour(racine):
     """Télécharge une release plus récente et la fait appliquer après fermeture."""
     if not os.path.isfile(os.path.join(racine, ".installed")):

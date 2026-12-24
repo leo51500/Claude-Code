@@ -2,6 +2,28 @@
 
 Les nouveautés de chaque version, de la plus récente à la plus ancienne.
 
+## 0.1.6 - 2026-12-24
+
+### Ajouté
+
+- **Cacher dans l'application** remplace « Fermer le compagnon » : un tout petit
+  bout reste visible sur le bord droit de la fenêtre de France Student IA. Un
+  clic dessus, Ctrl+Alt+C ou le raccourci « Compagnon IA » le remontre.
+- Claude bouge de lui-même de temps en temps, au repos et pendant une réponse
+  (si ses animations sont installées). Réglable : « Bouger de temps en temps ».
+- **Mises à jour en un clic** : il vérifie au démarrage, toutes les 5 minutes et
+  à l'ouverture du menu. S'il en trouve une, il la propose : « Mettre à jour »
+  l'installe tout de suite et il revient tout seul ; « Plus tard » la reporte.
+  Elle est aussi proposée en haut de son menu.
+- L'état des mises à jour dans les réglages ; un clic vérifie tout de suite.
+- Le numéro de version, en tout petit en haut du menu.
+
+### Corrigé
+
+- Ressorti pendant une réponse, le personnage reprend son travail au lieu de
+  rester immobile.
+- Une erreur imprévue ne peut plus figer les animations.
+
 ## 0.1.5 - 2026-12-24
 
 ### Ajouté

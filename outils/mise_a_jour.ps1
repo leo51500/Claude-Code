@@ -14,6 +14,12 @@ $log = Join-Path $env:LOCALAPPDATA "CompagnonFranceStudentIA\mises_a_jour.log"
 
 try {
     Wait-Process -Id $ParentPid -ErrorAction SilentlyContinue
+    # connecteur.exe s'arrete juste apres le compagnon : tant qu'il tourne, il ne peut pas etre remplace.
+    $engine = Join-Path $InstallRoot "connecteur.exe"
+    Get-Process -Name connecteur -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -eq $engine } |
+        Wait-Process -Timeout 20 -ErrorAction SilentlyContinue
+    $env:COMPAGNON_PERSO = $null
     $deadline = (Get-Date).AddSeconds(20)
     while (-not (Test-Path -LiteralPath $ReadyMarker) -and (Get-Date) -lt $deadline) {
         if (-not (Get-Process -Id $StatusPid -ErrorAction SilentlyContinue)) {

@@ -176,6 +176,62 @@ def tester_reglages():
         app.debut_glisser("claude", Souris(f.x, f.y, 0))
         app.fin_glisser(Souris(f.x, f.y, 50))
         noter(not app.range and not app.reglages["range"] and f.l > 100, "un clic sur le petit bout le ressort")
+        app.changer_etat("claude", "travail")
+        app.ranger()
+        app.ranger(False)
+        noter(app.persos["claude"]["etat"] == "travail", "rangé puis ressorti pendant une réponse : il continue à travailler")
+        cadre = app.cadre_application
+        app.cadre_application = lambda: (100, 100, 900, 700)
+        app.loger()
+        f = app.fenetres["claude"]
+        noter(app.range and app.reglages["loge"] and f.visible and f.x + f.l == 900 and f.h <= 41 and 100 < f.y < 700,
+            "caché dans l'application : un petit bout de %d x %d px" % (f.l, f.h))
+        app.cadre_application = lambda: None
+        app.montrer_loge("claude")
+        noter(not f.visible, "application derrière ou réduite : le petit bout disparaît")
+        app.cadre_application = cadre
+        app.appliquer_evenements([{"montrer": True}])
+        noter(not app.range and not app.loge and not app.reglages["loge"] and f.visible, "le raccourci Compagnon IA le remontre")
+        perso = app.persos["claude"]
+        perso["geste"] = None
+        app.prochain_spontane = 1.0
+        app.spontane(perso, compagnon.time.monotonic())
+        noter(not app.animations("claude") or perso["geste"] is not None, "il bouge de temps en temps pendant le travail")
+        app.avancer_normal, app.avancer = app.avancer, lambda: 1 / 0
+        app.ticks()
+        app.avancer = app.avancer_normal
+        journal = os.path.join(RACINE, "erreurs.log")
+        noter(os.path.isfile(journal), "une erreur imprévue ne fige pas le personnage")
+        if os.path.isfile(journal):
+            os.remove(journal)
+        app.menu.page = "reglages"
+        noter(any(ligne[1] == "Mises à jour" and ligne[2] for ligne in app.menu.lignes()), "l'état des mises à jour est dans les réglages")
+        def boutons_maj():
+            app.bulles.cle = None
+            app.bulles.actualiser(compagnon.time.monotonic())
+            return {z[4]: z for z in app.bulles.zones if z[5]["id"] == "maj"}
+
+        installations, installer = [], app.installer_maj
+        app.installer_maj = lambda: installations.append(True)
+        app.changer_etat("claude", "travail")
+        app.recevoir_maj("9.9.9")
+        zones = boutons_maj()
+        noter("maj_oui" in zones and "maj_non" in zones and not installations, "mise à jour trouvée : il la propose, sans l'installer")
+        app.menu.page = "accueil"
+        noter(app.menu.lignes()[1][1:3] == ("Mettre à jour", "9.9.9"), "la mise à jour est aussi proposée dans le menu")
+        x, y, l, h = zones["maj_non"][:4]
+        app.bulles.clic(SimpleNamespace(x=x + l // 2, y=y + h // 2))
+        app.recevoir_maj("9.9.9")
+        noter("maj" not in app.bulles.liste and not installations, "Plus tard : il n'insiste pas")
+        app.maj["rappel"] = 0
+        app.recevoir_maj("9.9.9")
+        x, y, l, h = boutons_maj()["maj_oui"][:4]
+        app.bulles.clic(SimpleNamespace(x=x + l // 2, y=y + h // 2))
+        noter(installations == [True], "un clic sur Mettre à jour l'installe tout de suite")
+        app.installer_maj = installer
+        app.recevoir_maj("")
+        noter(app.maj["texte"] == "À jour" and not app.maj["trouvee"] and "maj" not in app.bulles.liste, "aucune mise à jour : À jour")
+        app.changer_etat("claude", "attente")
         place = app.place
         for cle in ("openai", "mistral", "mistral_large", "claude"):
             app.cacher("claude")

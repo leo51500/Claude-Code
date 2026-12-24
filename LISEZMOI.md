@@ -39,11 +39,12 @@ son contenu avant de la lancer. Si Python n'est pas installé, installe Python 3
 depuis <https://www.python.org/downloads/> en incluant Tcl/Tk et en cochant
 « Add Python to PATH », puis relance la commande.
 
-À chaque démarrage, le programme vérifie les releases stables du dépôt GitHub.
+Au démarrage puis toutes les 5 minutes, le programme vérifie les releases
+stables du dépôt GitHub (ou tout de suite : **Réglages → Mises à jour**).
 Si une version plus récente est publiée, il la télécharge, l'installe et
 l'affiche avec le personnage au travail et le message « Installation de la mise
-à jour en cours ». L'installation s'applique après la fermeture du compagnon ;
-la nouvelle version démarre à l'ouverture suivante. Une connexion Internet
+à jour en cours ». Trouvée pendant qu'il tourne, elle est proposée dans une
+bulle : clique sur **Mettre à jour** et il se relance tout seul. Une connexion Internet
 est nécessaire pour cette vérification ; en cas d'indisponibilité, la version
 déjà installée démarre.
 
@@ -75,7 +76,13 @@ ni les fichiers temporaires du poste de développement.
 3. Ouvre **France Student IA** : le personnage du modèle choisi apparaît en
    bas de l'écran. Il reste caché tant que l'application est fermée.
 
-Pour l'arrêter : clic droit → **Fermer le compagnon**, ou double-clique sur
+Pour le cacher : clic droit → **Cacher dans l'application**. Un tout petit bout
+reste sur le bord droit de la fenêtre de France Student IA. Pour le remontrer :
+clique dessus, fais **Ctrl+Alt+C**, ou ouvre **Compagnon IA** dans le menu
+Démarrer.
+
+Pour l'arrêter : clic droit sur ce petit bout → **Arrêter complètement**, ou
+double-clique sur
 **`arreter.bat`**.
 
 Rien ne s'ouvre ? Python n'est peut-être pas installé, ou la case
@@ -129,7 +136,8 @@ http://127.0.0.1:8768/etat?personnage=claude&etat=travail
 
 Les animations :
 
-- **Claude (Clawd)** : reste immobile au repos. Il sort son ordinateur quand il
+- **Claude (Clawd)** : au repos et pendant une réponse, il fait une petite
+  animation de temps en temps (réglage **Bouger de temps en temps**). Il sort son ordinateur quand il
   apparaît ou quand tu cliques dessus, s'endort après une minute sans clic ni
   clavier, et s'étire quand tu reviens. Pendant une réponse, il réfléchit, tape
   sur son ordinateur, puis saute de joie ou est déçu en cas d'erreur.

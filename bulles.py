@@ -14,11 +14,12 @@ RAYON = 32
 MARGE = 20     # place pour l'ombre autour des bulles
 FONDU = 0.18   # secondes
 ONGLET = (26, 88)  # mini-chat range au bord de l'ecran
-PRIORITES = {"voix": -1, "waiting": 0, "failed": 1, "review": 2, "running": 3, "info": 4}
-LIBELLES = {"voix": "", "waiting": "A besoin de toi", "failed": "Bloqué", "review": "Prêt", "running": "Réfléchit…", "info": ""}
-COULEURS = {"voix": 0xFF6E9BFA, "waiting": 0xFFE5A50A, "failed": 0xFFE5484D, "review": 0xFF30A46C, "running": 0xFF8E8E8E, "info": 0xFF6E9BFA}
+PRIORITES = {"voix": -1, "waiting": 0, "maj": 0.5, "failed": 1, "review": 2, "running": 3, "info": 4}
+LIBELLES = {"voix": "", "maj": "", "waiting": "A besoin de toi", "failed": "Bloqué", "review": "Prêt", "running": "Réfléchit…", "info": ""}
+COULEURS = {"voix": 0xFF6E9BFA, "maj": 0xFF6E9BFA, "waiting": 0xFFE5A50A, "failed": 0xFFE5484D, "review": 0xFF30A46C, "running": 0xFF8E8E8E, "info": 0xFF6E9BFA}
 BOUTONS = {
     "voix": [],
+    "maj": [],
     "waiting": [("Autoriser", "autoriser"), ("Refuser", "refuser")],
     "failed": [("Répondre", "repondre")],
     "review": [("Répondre", "repondre")],
@@ -229,7 +230,7 @@ class Bulles:
             del self.liste[ident]
         mascotte = self.app.mascotte()
         tri = sorted(self.liste.values(), key=lambda n: (PRIORITES[n["niveau"]], -n["fin"]))
-        montrer = mascotte and tri and (self.app.reglages["bulles"] or tri[0]["niveau"] in ("info", "voix"))
+        montrer = mascotte and tri and (self.app.reglages["bulles"] or tri[0]["niveau"] in ("info", "voix", "maj"))
         if len(tri) < 2:
             self.depliees = False
         if not mascotte and self.app.mini.cote:
@@ -254,12 +255,12 @@ class Bulles:
             elif not self.sort:
                 self.sort = True
                 self.fondre(0)
-        nombre = len([n for n in tri if n["niveau"] not in ("info", "voix")])
+        nombre = len([n for n in tri if n["niveau"] not in ("info", "voix", "maj")])
         if mascotte and nombre and (nombre > 1 or not self.app.reglages["bulles"]):
             if not self.pastille:
                 self.pastille = self.fabrique(self.app.root)
                 self.pastille.top.bind("<ButtonRelease-1>", self.clic_pastille)
-            niveau = next(n["niveau"] for n in tri if n["niveau"] not in ("info", "voix"))
+            niveau = next(n["niveau"] for n in tri if n["niveau"] not in ("info", "voix", "maj"))
             if self.cle_pastille != (nombre, niveau):
                 self.cle_pastille = (nombre, niveau)
                 d = Dessin(24, 24)
@@ -354,7 +355,7 @@ class Bulles:
                 by = y + h - 38 - 30 * (len(rangees) - 1 - r)
                 for nom, action, l, decalage in rangee:
                     bx = x + 44 + decalage
-                    principal = action in ("autoriser", "oui", "plan") or action == "repondre" and not n["question"]
+                    principal = action in ("autoriser", "oui", "plan", "maj_oui") or action == "repondre" and not n["question"]
                     d.rond(bx, by, l, 26, 13, encre if principal else (0x18000000 if clair else 0x24FFFFFF))
                     d.texte(nom, bx, by, l, 26, (0xFFFFFFFF if clair else 0xFF0D0D0D) if principal else encre, 12, True, True, True)
                     self.zones.append((bx, by, l, 26, action, n))
@@ -381,7 +382,7 @@ class Bulles:
             d.arc(x + 3.8, y + 2.8, 6.4, 20, 140, 0xFFFFFFFF, 1)
             d.traits([(x + 7, y + 9.2), (x + 7, y + 11.2)], 0xFFFFFFFF, 1)
         else:
-            d.texte("!" if niveau != "info" else "i", x - 1, y, 16, 14, 0xFFFFFFFF, 10, True, True, True)
+            d.texte({"info": "i", "maj": "↑"}.get(niveau, "!"), x - 1, y, 16, 14, 0xFFFFFFFF, 10, True, True, True)
 
     def clic(self, e):
         for x, y, l, h, action, n in self.zones:
@@ -389,6 +390,8 @@ class Bulles:
                 if n["niveau"] == "voix":
                     if action != "ouvrir":
                         self.app.voix.action("voix_arreter" if action == "fermer" else action)
+                elif n["niveau"] == "maj":
+                    self.app.repondre_maj(action)
                 elif action == "fermer" or n["niveau"] == "info":
                     self.liste.pop(n["id"], None)
                 elif action == "ouvrir":

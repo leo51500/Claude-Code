@@ -54,11 +54,12 @@ class Menu:
   nom = {"claude": "Claude", "openai": app.nom_codex(), "mistral": "Mistral"}.get(cle, "Mistral Large")
   if self.page == "accueil":
    vocal = app.voix.active
+   nouveau = [("action", "Mettre à jour", app.maj["trouvee"], faire(app.installer_maj))] if app.maj["trouvee"] else []
    if app.range:
-    return [("titre", nom, "", None),
-     ("action", "Ressortir", "Ctrl+Alt+C", faire(lambda: app.ranger(False))),
-     ("action", "Fermer le compagnon", "", faire(lambda: app.file_evenements.put([{"quitter": True}])))]
-   liste = [("titre", nom, "Codex" if cle == "openai" else "", None),
+    return [("titre", nom, "", None)] + nouveau + [
+     ("action", "Montrer" if app.loge else "Ressortir", "Ctrl+Alt+C", faire(lambda: app.ranger(False))),
+     ("action", "Arrêter complètement", "", faire(lambda: app.file_evenements.put([{"quitter": True}])))]
+   liste = [("titre", nom, "Codex" if cle == "openai" else "", None)] + nouveau + [
     ("action", "Écrire un message", "Ctrl+Alt+M", faire(app.mini.ouvrir)),
     ("action", "Arrêter le chat vocal" if vocal else "Chat vocal", "", faire(app.voix.arreter if vocal else app.voix.demarrer)),
     ("action", "Dicter un message", "", faire(lambda: app.piloter("dictee"))),
@@ -71,7 +72,7 @@ class Menu:
     liste.append(("page", "Animations", "", aller("animations")))
    liste += [("page", "Réglages", "", aller("reglages")), ("sep", "", "", None),
     ("action", "Ranger au bord", "Ctrl+Alt+C", faire(app.ranger)),
-    ("action", "Fermer le compagnon", "", faire(lambda: app.file_evenements.put([{"quitter": True}])))]
+    ("action", "Cacher dans l'application", "", faire(app.loger))]
    return liste
   if self.page == "personnages":
    return [("retour", "Personnage", "", aller("accueil"))] + [("coche" if r["codex"] == n else "action", t, "", faire(lambda n=n: app.choisir_codex(n))) for n, t in app.personnages()]
@@ -87,6 +88,8 @@ class Menu:
    ("interrupteur", "Seulement à la demande (Ctrl+Alt+C)", r["demande"], lambda: (self.fermer(), app.regler_demande(not r["demande"])))]
   if cle == "claude":
    liste.append(("interrupteur", "Rentrer à sa place après", r["retour"], regler("retour", not r["retour"])))
+   liste.append(("interrupteur", "Bouger de temps en temps", r["vivant"], regler("vivant", not r["vivant"])))
+  liste.append(("action", "Mises à jour", app.etat_maj(), lambda: (app.verifier_maj(True), self.dessiner())))
   if r["sourdine"]:
    liste.append(("page", "Discussions en sourdine", str(len(r["sourdine"])), aller("sourdine")))
   return liste
@@ -123,7 +126,8 @@ class Menu:
    if genre == "titre":
     d.rond(x + 8, y + 12, 12, 12, 6 if self.cle == "openai" else 2, c["accent"])
     d.texte(texte, x + 28, y + 8, w - 100, 20, c["encre"], 14, True)
-    d.texte(detail, x + w - 62, y + 10, 56, 18, c["doux"], 11)
+    d.texte(detail, x + w - 100, y + 10, 48, 18, c["doux"], 11)
+    d.texte(self.app.version, x + w - 52, y + 10, 50, 18, c["doux"], 11)
     d.traits([(x + 8, y + 37), (x + w - 8, y + 37)], c["bord"], 1)
     continue
    if self.survol == i:

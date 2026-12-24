@@ -21,3 +21,4 @@ outils/generer_images_ancien.py
 # Programme Rust compile (fabrique par GitHub pour chaque version)
 moteur/target/
 connecteur.exe
+erreurs.log

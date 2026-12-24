@@ -24,6 +24,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import traceback
 import zlib
 from ctypes import wintypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -38,16 +39,31 @@ import voix
 
 DOSSIER_IMAGES = os.path.join(DOSSIER, "images")
 # Vrais dessins, copies par outils/importer_officiel.py (prioritaires).
-DOSSIER_OFFICIEL = os.path.join(DOSSIER, "images_officielles")
-FICHIER_POSITION = os.path.join(DOSSIER, "position.json")
-FICHIER_REGLAGES = os.path.join(DOSSIER, "reglages.json")
-REGLAGES_DEPART = {"codex": "codex", "taille": 1, "demande": False, "bulles": True, "salues": [], "sourdine": [], "retour": False, "range": False}
+# Pendant une mise a jour, la nouvelle version garde les dessins, la place et les reglages installes.
+DONNEES = os.environ.get("COMPAGNON_DONNEES") or DOSSIER
+DOSSIER_OFFICIEL = os.path.join(DONNEES, "images_officielles")
+FICHIER_POSITION = os.path.join(DONNEES, "position.json")
+FICHIER_REGLAGES = os.path.join(DONNEES, "reglages.json")
+ENTRE_VERIFICATIONS = 300  # secondes entre deux recherches de mise a jour
+PLUS_TARD = 4 * 3600  # secondes avant de reproposer une mise a jour refusee
+REGLAGES_DEPART = {"codex": "codex", "taille": 1, "demande": False, "bulles": True, "salues": [], "sourdine": [], "retour": False, "range": False, "loge": False, "vivant": True, "version_vue": ""}
 CODEX = {"codex": "Codex", "dewey": "Dewey", "fireball": "Fireball", "hoots": "Hoots", "rocky": "Rocky",
     "seedy": "Seedy", "stacky": "Stacky", "bsod": "BSOD", "null-signal": "Null Signal"}
 TAILLES = ((0, "Comme dans les applications (très petite)"), (0.6, "Petite"), (1, "Normale"), (1.5, "Grande"))
 PORT_DEPART = 8765
 NB_PORTS = 20
 TAILLE_CASE = SOL = UNITE = 0
+try:
+    with open(os.path.join(DOSSIER, "VERSION"), "r", encoding="ascii") as _f:
+        VERSION = _f.read().strip()
+except (OSError, ValueError):
+    VERSION = ""
+# Petites animations jouees de temps en temps par Claude, selon ce qu'il fait.
+SPONTANES = {
+    "attente": ("jeu_LookingAround", "jeu_Swaying", "jeu_Stretching", "jeu_Turning", "jeu_Waving", "jeu_Cocoa", "jeu_Walking"),
+    "travail": ("jeu_Thinking", "jeu_Lightbulb", "jeu_LookingAround", "jeu_Swaying", "jeu_Desktop"),
+}
+ATTENTE_SPONTANE = {"attente": (12, 30), "travail": (8, 18)}  # secondes entre deux
 CHATS = ("mistral", "mistral_large")  # Mistral, et la version dodue pour Mistral Large
 PART_VISIBLE = {"mistral": 0.45, "mistral_large": 0.42}  # range au bord : part qui depasse (sinon 0.36)
 BORD = 3  # pixels : lache contre le bord de l'ecran, il s'y range
@@ -495,6 +511,9 @@ class GestionnaireHTTP(BaseHTTPRequestHandler):
     def do_GET(self):
         morceaux = urlparse(self.path)
         params = parse_qs(morceaux.query)
+        if morceaux.path == "/montrer":
+            self.app.file_evenements.put([{"montrer": True}])
+            return self._envoyer(200, {"ok": True})
         if morceaux.path == "/quitter":
             self.app.file_evenements.put([{"quitter": True}])
             return self._envoyer(200, {"ok": True, "message": "arret"})
@@ -573,6 +592,11 @@ class Application:
         except (OSError, ValueError):
             pass
         self.range = bool(self.reglages["range"])  # au bord de l'ecran : un petit bout depasse
+        self.loge = self.range and bool(self.reglages["loge"])  # "ferme" : cache dans la fenetre de l'application
+        self.appli = None
+        self.version = "v" + VERSION if VERSION else ""
+        self.prochain_spontane = 0.0
+        self.maj = {"texte": "", "trouvee": None, "occupe": False, "manuel": False, "prochaine": time.monotonic() + 60, "rappel": 0.0}
         self.rangees = {}
         k = self.noyau = ctypes.WinDLL("kernel32")
         k.CreateEventW.restype = wintypes.HANDLE
@@ -700,7 +724,58 @@ class Application:
         elif not self.masque and (cle != "claude" or self.vol is None):
             self.fenetres[cle].afficher(image, *self.coin(cle, image))
 
+    def fenetre_application(self):
+        """La fenetre de France Student IA, ou None."""
+        u = ctypes.WinDLL("user32")
+        trouve = []
+        if self.appli and u.IsWindow(wintypes.HWND(self.appli)) and u.IsWindowVisible(wintypes.HWND(self.appli)):
+            return self.appli
+
+        def voir(hwnd, _):
+            classe, titre = ctypes.create_unicode_buffer(100), ctypes.create_unicode_buffer(200)
+            u.GetClassNameW(wintypes.HWND(hwnd), classe, 100)
+            if classe.value == "Tauri Window" and u.IsWindowVisible(wintypes.HWND(hwnd)):
+                u.GetWindowTextW(wintypes.HWND(hwnd), titre, 200)
+                if "francestudent" in titre.value.lower().replace(" ", ""):
+                    trouve.append(hwnd)
+            return True
+
+        u.EnumWindows(ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)(voir), 0)
+        self.appli = trouve[0] if trouve else None
+        return self.appli
+
+    def cadre_application(self):
+        """Interieur de la fenetre de l'application si elle est devant, sinon None."""
+        hwnd = self.fenetre_application()
+        u = ctypes.WinDLL("user32")
+        u.GetForegroundWindow.restype = wintypes.HWND
+        if not hwnd or u.IsIconic(wintypes.HWND(hwnd)):
+            return None
+        devant, pid = u.GetForegroundWindow(), wintypes.DWORD()
+        u.GetWindowThreadProcessId(wintypes.HWND(devant), ctypes.byref(pid))
+        if devant != hwnd and pid.value != os.getpid():
+            return None
+        r, p = wintypes.RECT(), wintypes.POINT(0, 0)
+        u.GetClientRect(wintypes.HWND(hwnd), ctypes.byref(r))
+        u.ClientToScreen(wintypes.HWND(hwnd), ctypes.byref(p))
+        return p.x, p.y, p.x + r.right, p.y + r.bottom
+
+    def montrer_loge(self, cle):
+        """Cache dans la fenetre de l'application : un tout petit bout, sur son bord droit."""
+        cadre = self.cadre_application()
+        if not cadre:
+            self.fenetres[cle].cacher()
+            return
+        if (cle, "loge") not in self.rangees:
+            image, _ = image_rangee(cle, self.images[cle]["attente"][0], False)
+            self.rangees[cle, "loge"] = redimensionner_image(image, min(1, 40 / image.hauteur))
+        image = self.rangees[cle, "loge"]
+        _, haut, droite, bas = cadre
+        self.fenetres[cle].afficher(image, droite - image.largeur, haut + (bas - haut) * 2 // 3)
+
     def montrer_range(self, cle):
+        if self.loge:
+            return self.montrer_loge(cle)
         repos = self.images[cle]["attente"][0]
         x, y = self.coin(cle, repos)
         g, haut, d, bas = self.zone_travail(x + repos.largeur // 2, y + repos.hauteur // 2)
@@ -719,22 +794,29 @@ class Application:
             self.noyau.ResetEvent(self.signal_range)
             self.noyau.SetEvent(self.signal_relire)
 
-    def ranger(self, oui=True):
+    def loger(self):
+        """"Fermer" : il se cache dans la fenetre de France Student IA, sans s'arreter."""
+        self.masquer(False)
+        self.ranger(True, True)
+
+    def ranger(self, oui=True, loge=False):
         """Range le personnage au bord de l'ecran (un petit bout depasse), ou le ressort."""
-        if self.range == oui:
+        if self.range == oui and self.loge == loge:
             return
         self.mini.fermer()
         self.menu.fermer()
         self.voix.arreter()
         self.vol = self.glisse = None
         self.range = oui
+        self.loge = loge
         self.regler("range", oui)
+        self.regler("loge", loge)
         self.prevenir_connecteur()
         for cle, perso in self.persos.items():
             if perso["visible"]:
-                perso["etat"], perso["sommeil"] = "attente", None
+                perso["sommeil"] = None  # son etat est garde : la reponse en cours continue peut-etre
                 self.finir_geste(cle)
-                if not oui:
+                if not oui and perso["etat"] == "attente":
                     self.commencer_geste(cle, "etirement" if cle == "claude" else "salut")
         self.derniere_action = time.monotonic()
         self.root.after_cancel(self.reveil)
@@ -966,21 +1048,11 @@ class Application:
         u = ctypes.WinDLL("user32")
         u.IsIconic.argtypes = u.SetForegroundWindow.argtypes = [wintypes.HWND]
         u.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
-        trouve = []
-
-        def voir(hwnd, _):
-            classe, titre = ctypes.create_unicode_buffer(100), ctypes.create_unicode_buffer(200)
-            u.GetClassNameW(wintypes.HWND(hwnd), classe, 100)
-            u.GetWindowTextW(wintypes.HWND(hwnd), titre, 200)
-            if classe.value == "Tauri Window" and "francestudent" in titre.value.lower().replace(" ", ""):
-                trouve.append(hwnd)
-            return True
-
-        u.EnumWindows(ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)(voir), 0)
-        if trouve:
-            if u.IsIconic(trouve[0]):
-                u.ShowWindow(trouve[0], 9)
-            u.SetForegroundWindow(trouve[0])
+        hwnd = self.fenetre_application()
+        if hwnd:
+            if u.IsIconic(hwnd):
+                u.ShowWindow(hwnd, 9)
+            u.SetForegroundWindow(hwnd)
             if chat and chat.startswith("/chat/"):
                 self.piloter("chat", chat=chat)
 
@@ -1058,7 +1130,7 @@ class Application:
     def surprise(self, cle):
         self.mini.fermer()  # le double-clic joue une animation, sans la barre
         jeux = ["travail"] if cle in CHATS else self.animations(cle)  # un clic relance le chat, comme dans Vibe
-        if jeux and self.persos[cle]["etat"] == "attente" and not self.vol:
+        if jeux and self.persos[cle]["etat"] in ("attente", "travail") and not self.vol:
             self.commencer_geste(cle, random.choice(jeux))
 
     def regler_demande(self, demande):
@@ -1089,6 +1161,8 @@ class Application:
     def ouvrir_menu(self, cle, e):
         self.mini.fermer()
         self.menu.ouvrir(cle, e.x_root, e.y_root)
+        if time.monotonic() > self.maj["prochaine"] - ENTRE_VERIFICATIONS + 60 and not self.maj["trouvee"]:
+            self.verifier_maj()  # ouvrir le menu verifie aussi, au plus une fois par minute
         self.root.after_cancel(self.reveil)
         self.reveil = self.root.after(30, self.ticks)
 
@@ -1168,9 +1242,120 @@ class Application:
                 perso["etat"] = "attente"  # la souris est passee dessus : c'est vu
             self.finir_geste(cle)
 
+    # ------------------------------------------------------------ mises a jour
+    def etat_maj(self):
+        """Ce qui est ecrit dans les reglages."""
+        if not os.path.isfile(os.path.join(DOSSIER, ".installed")):
+            return "Copie de travail"
+        return self.maj["texte"] or "Vérifier"
+
+    def verifier_maj(self, manuel=False):
+        """Demande a GitHub s'il existe une version plus recente, sans bloquer l'animation."""
+        if self.maj["occupe"] or not os.path.isfile(os.path.join(DOSSIER, ".installed")):
+            return
+        self.maj.update(occupe=True, manuel=manuel, texte="Vérification…", prochaine=time.monotonic() + ENTRE_VERIFICATIONS)
+
+        def travailler():
+            try:
+                import mise_a_jour
+                resultat = mise_a_jour.version_plus_recente() or ""
+            except Exception:
+                resultat = None
+            self.file_evenements.put([{"maj": resultat}])
+
+        threading.Thread(target=travailler, daemon=True).start()
+
+    def recevoir_maj(self, version):
+        """version : plus recente, "" si tout est a jour, None si la verification a echoue."""
+        maj = self.maj
+        maj["occupe"] = False
+        if version is not None:
+            maj["trouvee"] = version or None
+        maj["texte"] = maj["trouvee"] + " disponible" if maj["trouvee"] else "Impossible" if version is None else "À jour"
+        if maj["trouvee"]:
+            if maj["manuel"] or time.monotonic() >= maj["rappel"]:
+                self.proposer_maj()
+        else:
+            self.bulles.liste.pop("maj", None)
+            if maj["manuel"]:
+                self.bulles.informer("Mise à jour", "Vérification impossible : es-tu connecté à Internet ?" if version is None else "Tu as déjà la dernière version (%s)." % VERSION)
+        if self.menu.ouvert:
+            self.menu.dessiner()
+
+    def proposer_maj(self):
+        """La bulle avec ses boutons. S'il est cache, elle apparait quand il ressort."""
+        self.bulles.recevoir({"id": "maj", "niveau": "maj", "titre": "Mise à jour %s disponible" % self.maj["trouvee"],
+            "texte": "Je l'installe maintenant ?", "boutons": [("Mettre à jour", "maj_oui"), ("Plus tard", "maj_non")]})
+
+    def repondre_maj(self, action):
+        if action == "maj_oui":
+            self.installer_maj()
+        elif action in ("maj_non", "fermer"):
+            self.bulles.liste.pop("maj", None)
+            self.maj["rappel"] = time.monotonic() + PLUS_TARD
+
+    def surveiller_maj(self, maintenant):
+        if maintenant >= self.maj["prochaine"]:
+            self.verifier_maj()
+    def installer_maj(self):
+        """Telecharge et installe la nouvelle version ; le compagnon revient ensuite tout seul."""
+        version = self.maj["trouvee"]
+        if not version or self.maj["occupe"]:
+            return
+        self.bulles.liste.pop("maj", None)
+        self.maj.update(occupe=True, texte="Installation…")
+        visible = next((cle for cle in NOMS if self.persos[cle]["visible"]), None)
+        if visible and not self.range:
+            self.changer_etat(visible, "travail")
+            self.bulles.informer("Mise à jour " + version, "Téléchargement en cours…", 120)
+        os.environ["COMPAGNON_DONNEES"] = DOSSIER
+        os.environ["COMPAGNON_PERSO"] = visible or ""
+
+        def travailler():
+            try:
+                import mise_a_jour
+                reussi = mise_a_jour.verifier_mise_a_jour(DOSSIER)
+            except Exception:
+                reussi = False
+            self.file_evenements.put([{"maj_lancee": reussi, "perso": visible}])
+
+        threading.Thread(target=travailler, daemon=True).start()
+
+    def echec_maj(self, cle):
+        """On reessaiera a la prochaine verification."""
+        self.maj.update(occupe=False, trouvee=None, texte="Échec, nouvel essai plus tard")
+        if cle and self.persos[cle]["visible"]:
+            self.changer_etat(cle, "attente")
+        if not self.range:
+            self.bulles.informer("Mise à jour", "Ça n'a pas marché. Je réessaierai plus tard.")
+
+    def annoncer_version(self):
+        """Une fois apres une mise a jour : il dit qu'elle est installee."""
+        if VERSION and self.reglages["version_vue"] != VERSION:
+            if self.reglages["version_vue"] and not self.range:
+                self.bulles.informer("Mise à jour installée", "Tu as maintenant la version %s." % VERSION, 12)
+            self.regler("version_vue", VERSION)
+
+    def spontane(self, perso, maintenant):
+        """De temps en temps, Claude fait une petite animation de lui-meme."""
+        etat = perso["etat"]
+        if perso["geste"] or perso["sommeil"] or etat not in SPONTANES or not self.reglages["vivant"]:
+            self.prochain_spontane = 0.0
+            return
+        if not self.prochain_spontane:
+            self.prochain_spontane = maintenant + random.uniform(*ATTENTE_SPONTANE[etat])
+        elif maintenant >= self.prochain_spontane:
+            self.prochain_spontane = 0.0
+            noms = [nom for nom in SPONTANES[etat] if self.images["claude"].get(nom)]
+            if noms:
+                self.commencer_geste("claude", random.choice(noms))
+                if perso["geste"]:
+                    perso["geste"]["fin"] = maintenant + 5
+
     def animer(self, cle, perso, maintenant):
         if cle == "claude":
             self.vie_de_clawd(perso, maintenant)
+            self.spontane(perso, maintenant)
         else:
             self.vie_de_codex(cle, perso)
         geste = perso["geste"]
@@ -1181,6 +1366,8 @@ class Application:
         planche = self.images[cle][etat]
         courant["index"] += 1
         if courant["index"] >= len(planche):
+            if geste and maintenant >= geste.get("fin", maintenant + 1):
+                return self.finir_geste(cle)
             if planche.reprise is not None:
                 courant["index"] = planche.reprise
             elif geste:
@@ -1236,6 +1423,8 @@ class Application:
             self.commencer_geste(cle, "ordinateur")
         if apparait:
             self.saluer(cle)
+            if "COMPAGNON_PERSO" not in os.environ:
+                self.annoncer_version()
         if cle != "claude" and apparait and etat == "attente" and not getattr(self, "deja_salue", False):
             self.deja_salue = True
             self.commencer_geste(cle, "salut")
@@ -1255,6 +1444,20 @@ class Application:
                 self.fermer = True
                 self.quitter()
                 return
+            if "maj" in evt:
+                self.recevoir_maj(evt["maj"])
+                continue
+            if "maj_lancee" in evt:
+                if evt["maj_lancee"]:
+                    self.fermer = True
+                    self.quitter()
+                    return
+                self.echec_maj(evt["perso"])
+                continue
+            if evt.get("montrer"):
+                self.masquer(False)
+                self.ranger(False)
+                continue
             if evt.get("bulle"):
                 self.bulles.recevoir(evt["bulle"])
                 self.voix.nouvelle(evt["bulle"])
@@ -1426,6 +1629,21 @@ class Application:
                 u.SetWindowPos(barre, -1, 0, 0, 0, 0, 0x4213)
 
     def ticks(self):
+        """Une erreur imprevue ne doit jamais figer le personnage : on la note et on continue."""
+        try:
+            self.avancer()
+        except Exception:
+            if self.fermer:
+                return
+            try:
+                with open(os.path.join(DOSSIER, "erreurs.log"), "w", encoding="utf-8") as f:
+                    traceback.print_exc(file=f)
+            except OSError:
+                pass
+            self.root.after_cancel(self.reveil)
+            self.reveil = self.root.after(300, self.ticks)
+
+    def avancer(self):
         maintenant = time.monotonic()
         if maintenant >= getattr(self, "prochain_devant", 0.0):
             self.prochain_devant = maintenant + (2 if self.range else 0.5)
@@ -1459,6 +1677,7 @@ class Application:
         self.menu.actualiser()
         self.voix.actualiser(maintenant)
         self.bulles.actualiser(maintenant)
+        self.surveiller_maj(maintenant)
 
         # Reveil suivant : au prochain changement d'image, sinon dans 250 ms
         # (500 ms quand aucun personnage n'est affiche, tres vite pendant un vol).
@@ -1466,6 +1685,10 @@ class Application:
             self.reveil = self.root.after(8 if self.vol else 30, self.ticks)
             return
         if self.range:  # dessin fixe : presque aucun reveil
+            if self.loge and not self.masque:  # il suit la fenetre de l'application
+                for cle, perso in self.persos.items():
+                    if perso["visible"]:
+                        self.montrer_loge(cle)
             self.reveil = self.root.after(500, self.ticks)
             return
         echeance = maintenant + 0.5
@@ -1533,8 +1756,14 @@ def main():
 
 
 def afficher_installation_mise_a_jour(app):
-    app.masque = app.range = False
-    app.changer_etat("claude", "travail")
+    cle = os.environ.get("COMPAGNON_PERSO", "claude")
+    if app.range or cle not in NOMS:  # il etait cache : la mise a jour reste discrete
+        app.cacher("claude")
+        return
+    app.masque = False
+    if cle != "claude":
+        app.cacher("claude")
+    app.changer_etat(cle, "travail")
     app.bulles.informer(
         "Mise à jour",
         "Installation de la mise à jour en cours",
