@@ -44,6 +44,7 @@ pub struct Suivi<M: Monde> {
     desire: Vec<(&'static str, &'static str)>,
     envoye: HashMap<&'static str, &'static str>,
     prochain_essai: f64,
+    quota: Option<(u32, u32)>,
 }
 
 fn citer(texte: &str) -> String {
@@ -94,6 +95,7 @@ impl<M: Monde> Suivi<M> {
             desire: Vec::new(),
             envoye: HashMap::new(),
             prochain_essai: 0.0,
+            quota: None,
         }
     }
 
@@ -226,7 +228,16 @@ impl<M: Monde> Suivi<M> {
         if noms.is_empty() {
             return; // fenetre en chargement ou lecture ratee : on ne change rien
         }
+        if let Some((part, minutes)) = quota_de(&noms) {
+            if self.quota != Some((part, minutes)) {
+                self.quota = Some((part, minutes));
+                self.monde.bulle(&format!("{{\"quota\":{{\"utilise\":{part},\"minutes\":{minutes}}}}}"));
+            }
+        }
         let obs = analyser(&noms, self.anciens.as_ref());
+        if obs.modele.is_empty() && noms.iter().any(|n| n.genre == FENETRE && !n.texte.starts_with("France")) {
+            return; // les reglages couvrent la discussion : on garde le personnage
+        }
         self.anciens = Some(noms.iter().map(|n| n.texte.clone()).collect());
         self.noms = noms;
         let maintenant = self.maintenant();

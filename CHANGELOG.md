@@ -2,6 +2,53 @@
 
 Les nouveautés de chaque version, de la plus récente à la plus ancienne.
 
+## 0.1.7 - 2026-12-24
+
+### Ajouté
+
+- **41 animations pour chaque chat de Mistral**, dans son menu : pelote, papillon,
+  toilette, chasse à la souris, croissant, carton, peinture, dodo, salto… Il a aussi
+  ses propres gestes pour réfléchir, travailler, appeler, saluer et marcher.
+- Mistral s'endort quand tu t'absentes, s'étire à ton retour et ronronne quand la
+  souris passe sur lui.
+- **Ton quota en cercle, en haut du menu** : ce que tu as utilisé aujourd'hui. Un clic
+  dessus le relit : la page « Usage » s'ouvre dans l'application, puis se referme.
+- **Un micro dans la barre de message** : ce que tu dis s'écrit dedans.
+- **Le bon micro tout seul** : si celui de Windows est muet, il en prend un qui capte
+  du son. Tu peux aussi le choisir dans « Réglages », « Micro ».
+
+### Changé
+
+- **Envoi bien plus rapide** : l'application est lue d'un seul coup au lieu d'un
+  élément à la fois, et la fenêtre « Ouvrir » reste invisible pour les images.
+- **Des animations qui ont du sens** : pendant une réponse, elles suivent l'action
+  en cours (lecture, commande, recherche sur le web, écriture). Au repos, elles
+  sont calmes et suivent l'heure et la saison. Le double-clic ne joue plus que
+  des animations joyeuses.
+- **Une seule façon de le cacher** : « Cacher » (Ctrl+Alt+C) remplace « Ranger au
+  bord » et « Cacher dans l'application ». Sa tête dépasse de derrière la barre de
+  ton compte, en bas à gauche de France Student IA. Quand tu ouvres le menu du
+  compte, il passe au-dessus pour ne rien couvrir.
+- « Arrêter complètement » n'est plus dans le menu.
+- **Les bulles ne cachent plus ses animations** : elles s'affichent sous lui, ou à
+  côté s'il est trop bas dans l'écran.
+- **La taille s'applique à tout** : les bulles et la barre de message rapetissent ou
+  grandissent avec le personnage, en restant lisibles.
+- **Bulles et barre de message plus petites**, surtout en hauteur. Pendant une
+  réponse, le texte tient sur une ligne ; la suite apparaît sous la souris.
+- **Tout bouge en douceur** : il glisse jusqu'à sa cachette et en revient, suit la
+  fenêtre et le menu du compte, et se redresse sous la souris. Ses menus, ses
+  interrupteurs et la barre de message apparaissent et disparaissent en fondu.
+- Le vrai personnage remplace le petit carré de couleur en haut du menu.
+- Claude est bien plus fluide quand on le déplace (dessin environ 30 fois plus rapide).
+
+### Corrigé
+
+- Codex ne reste plus immobile pendant une longue réponse.
+- Un fichier copié dans l'Explorateur puis collé dans la barre est bien joint : son
+  chemin n'est plus écrit à la place.
+- La touche Entrée envoie le message même après un clic ailleurs dans la barre.
+
 ## 0.1.6 - 2026-12-24
 
 ### Ajouté

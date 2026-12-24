@@ -47,6 +47,33 @@ fn lecture() {
 }
 
 #[test]
+fn quota() {
+    let page = [
+        "Vos limites d'utilisation", "Budget chat quotidien (24 h)", "Réinitialisation dans 21 heures 56 minutes",
+        "65 % utilisé", "Transcription audio en texte", "0 % utilisé",
+    ];
+    assert_eq!(quota_de(&noms("Claude", &page)), Some((65, 1316)));
+    assert_eq!(quota_de(&noms("Claude", &page[1..])), None); // simple phrase dans une discussion
+    let coupe =
+        ["Vos limites d’utilisation", "Budget chat quotidien (24 h)", "Réinitialisation dans 5 minutes", "65", "% utilisé"];
+    assert_eq!(quota_de(&noms("Claude", &coupe)), Some((65, 5)));
+    let mut s = Suivi::new(Faux::default());
+    pas(&mut s, "Gemini 3", &page);
+    pas(&mut s, "Gemini 3", &page);
+    assert_eq!(s.monde.bulles.iter().filter(|b| *b == r#"{"quota":{"utilise":65,"minutes":1316}}"#).count(), 1);
+}
+
+#[test]
+fn reglages_ouverts() {
+    let mut s = Suivi::new(Faux::default());
+    pas(&mut s, "Claude", &[]);
+    s.monde.envoyes.clear();
+    s.monde.page = vec![Nom { texte: "Usage".into(), genre: FENETRE }];
+    s.tick(1);
+    assert!(s.monde.envoyes.is_empty());
+}
+
+#[test]
 fn message() {
     let page: Vec<Nom> = ["Afficher les informations du modèle Claude", "Bonjour", "Bonjour", "toi", "Copier"]
         .iter()

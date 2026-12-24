@@ -14,11 +14,15 @@ Aucune bibliotheque externe n'est necessaire.
 La duree de chaque image est reglee dans compagnon.pyw (DUREES).
 Pour retrouver les anciens dessins : python outils/generer_images_ancien.py
 """
+import hashlib
+import json
 import math
 import os
 import struct
 import sys
 import zlib
+
+import animations_mistral
 
 ICI = os.path.dirname(os.path.abspath(__file__))
 DOSSIER_IMAGES = os.path.join(os.path.dirname(ICI), "images")
@@ -473,21 +477,44 @@ def chat(points, large, dx=0, dy=0, miroir=False):
 
 def planche_mistral(nom="LeChat", large=22):
     poses = lire_chats()[nom]
-    tour = [chat(points, large) for points in poses[:-1]]
     debout, cligne, baisse, dort = poses[0], poses[1], poses[13], poses[14]
     p = {}
-    p["attente"] = tour + [chat(poses[-1], large)]  # un tour d'animation, puis un long repos
-    p["travail"] = tour    # le meme tour sans arret, comme leur roue d'attente
+    p["attente"] = [chat(points, large) for points in poses]  # un tour d'animation, puis un long repos
 
-    p["salut"] = [chat(debout, large), chat(cligne, large), chat(debout, large), chat(cligne, large)]
     saute = [(0, debout), (-6, cligne), (-10, cligne), (-6, cligne), (0, debout)]
     p["termine"] = [chat(points, large, dy=dy) for dy, points in saute]
     p["pret"] = p["termine"] + [chat(debout, large)]
-    pas = [(0, poses[0]), (-3, poses[4]), (0, poses[7]), (-3, poses[4])]
-    p["marche_droite"] = [chat(points, large, dy=dy) for dy, points in pas]
-    p["marche_gauche"] = [chat(points, large, dy=dy, miroir=True) for dy, points in pas]
     p["erreur"] = [chat(baisse, large, dx=d) for d in (-2, 2, -2, 2)] + [chat(dort, large)]
     return p
+
+
+def enregistrer_scenes(perso, nom, large):
+    """Les animations ajoutees : images/<perso>/<etat>.json, et chaque dessin une seule fois dans scenes/."""
+    dossier = os.path.join(DOSSIER_IMAGES, perso)
+    os.makedirs(os.path.join(dossier, "scenes"), exist_ok=True)
+    for ou, fin in ((dossier, ".json"), (os.path.join(dossier, "scenes"), ".png")):
+        for ancien in os.listdir(ou):
+            if ancien.endswith(fin):
+                os.remove(os.path.join(ou, ancien))
+    scenes = animations_mistral.Scenes(lire_chats()[nom], large).tout()
+    milieu = large // 2
+    for etat, (images, reprise) in scenes.items():
+        cases = [case for d, _ in images for case in d.cases]
+        haut, bas = min(y for _, y in cases), max(10, max(y for _, y in cases))
+        cote = max(milieu - min(x for x, _ in cases), max(x for x, _ in cases) + 1 - milieu)
+        noms = []
+        for d, _ in images:
+            t = Toile(6 * cote, 3 * (bas + 1 - haut))
+            for (x, y), coul in d.cases.items():
+                gx, gy = 3 * (x - milieu + cote), 3 * (y - haut)
+                t.rect(gx, gy, gx + 2, gy + 2, c(coul))
+            cle = hashlib.sha1(repr((t.w, t.h, t.p)).encode()).hexdigest()[:10]
+            noms.append("scenes/%s.png" % cle)
+            if not os.path.exists(os.path.join(dossier, noms[-1])):
+                ecrire_png(os.path.join(dossier, noms[-1]), t)
+        with open(os.path.join(dossier, etat + ".json"), "w", encoding="ascii", newline="\n") as f:
+            json.dump({"images": noms, "ms": [ms for _, ms in images], "reprise": reprise, "sol": 4 + 6 * (bas - 10)}, f)
+    print("  %s : %d animations, %d dessins" % (perso, len(scenes), len(os.listdir(os.path.join(dossier, "scenes")))))
 
 
 # ---------------------------------------------------------------------------
@@ -547,6 +574,8 @@ def main():
     print("Images generees dans", DOSSIER_IMAGES)
     for perso, planche in planches.items():
         enregistrer(planche, perso)
+        if perso in ("mistral", "mistral_large"):
+            enregistrer_scenes(perso, *(("LeChat", 22) if perso == "mistral" else ("LeChonk", 26)))
     if "--apercu" in sys.argv:
         chemin = sys.argv[sys.argv.index("--apercu") + 1]
         apercu(chemin, planches)

@@ -414,6 +414,22 @@ def lire_statut(hwnd):
         return []
 
 
+def quota_de(noms):
+    """La page « Usage » affichee : (pourcentage utilise, minutes avant la remise a zero), ou None."""
+    if not any(re.match(r"Vos limites d.utilisation$", nom) for nom in noms):
+        return None
+    debut = next((i for i, nom in enumerate(noms) if nom.startswith("Budget chat quotidien") and len(nom) < 45), None)
+    if debut is None:
+        return None
+    texte = " ".join(noms[debut:debut + 14])
+    part = re.search(r"(\d+)(?:[.,]\d+)?\s*%\s*utilis", texte)
+    if not part:
+        return None
+    delai = re.search(r"Réinitialisation dans\s+(?:(\d+)\s*j\w*)?\s*(?:(\d+)\s*h\w*)?\s*(?:et\s*)?(?:(\d+)\s*min)?", texte)
+    j, h, m = (int(v or 0) for v in delai.groups()) if delai else (0, 0, 0)
+    return int(part[1]), j * 1440 + h * 60 + m
+
+
 def dernier_message(noms, longueur=300):
     """Debut de la derniere reponse terminee."""
     fins = [i for i, nom in enumerate(noms) if nom in BOUTONS_FIN and cliquable(nom)]
@@ -505,6 +521,7 @@ class Connecteur:
         self.suivre = 0.0    # jusqu'a quand relire meme en arriere-plan
         self.noms = []
         self.chat = ("", "")
+        self.quota = None
         self.demande = False
         self.fin_depuis = None  # depuis quand plus rien n'indique une reponse en cours
         self.annonce = ("", "")
@@ -590,6 +607,9 @@ class Connecteur:
             donnees["bulle"]["duree"] = 45  # sans nouvelles, la bulle disparait toute seule
         self.annonce = (niveau, texte, complet)
         self.annonce_le = time.monotonic()
+        self.poster(donnees)
+
+    def poster(self, donnees):
         requete = urllib.request.Request("http://127.0.0.1:%d/bulle" % self.port, json.dumps(donnees).encode("utf-8"), {"Content-Type": "application/json"})
         try:
             with OUVRIR(requete, timeout=1.5) as reponse:
@@ -677,6 +697,10 @@ class Connecteur:
         obs = analyser(noms, self.anciens)
         self.anciens = set(noms)
         self.noms = noms
+        quota = quota_de(noms)
+        if quota and quota != self.quota and self.port:
+            self.quota = quota
+            self.poster({"quota": {"utilise": quota[0], "minutes": quota[1]}})
         if self.observer:
             self.afficher_observation(obs)
 

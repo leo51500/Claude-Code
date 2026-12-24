@@ -15,6 +15,7 @@ FICHIERS = (
     "lancer_test.bat",
     "arreter.bat",
     "desactiver_demarrage_auto.bat",
+    "abri.py",
     "bulles.py",
     "capture.py",
     "clawd_vol.py",
@@ -27,6 +28,7 @@ FICHIERS = (
     "pilote.py",
     "voix.ps1",
     "voix.py",
+    "outils/animations_mistral.py",
     "outils/arreter.py",
     "outils/autotest.py",
     "outils/demarrage_auto.py",
@@ -44,7 +46,7 @@ def creer_archive(sortie):
         os.path.join(dossier, nom)
         for dossier, _, noms in os.walk(os.path.join(RACINE, "images"))
         for nom in noms
-        if nom.lower().endswith(".png")
+        if nom.lower().endswith((".png", ".json"))
     )
     absents = [chemin for chemin in chemins if not os.path.isfile(chemin)]
     if absents:

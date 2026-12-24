@@ -18,6 +18,7 @@ import math
 import os
 import queue
 import random
+import re
 import struct
 import subprocess
 import sys
@@ -27,11 +28,14 @@ import tkinter as tk
 import traceback
 import zlib
 from ctypes import wintypes
+from array import array
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from operator import itemgetter
 from urllib.parse import parse_qs, urlparse
 
 DOSSIER = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, DOSSIER)
+import abri
 import bulles
 import clawd_vol
 import menu
@@ -46,7 +50,7 @@ FICHIER_POSITION = os.path.join(DONNEES, "position.json")
 FICHIER_REGLAGES = os.path.join(DONNEES, "reglages.json")
 ENTRE_VERIFICATIONS = 300  # secondes entre deux recherches de mise a jour
 PLUS_TARD = 4 * 3600  # secondes avant de reproposer une mise a jour refusee
-REGLAGES_DEPART = {"codex": "codex", "taille": 1, "demande": False, "bulles": True, "salues": [], "sourdine": [], "retour": False, "range": False, "loge": False, "vivant": True, "version_vue": ""}
+REGLAGES_DEPART = {"codex": "codex", "taille": 1, "demande": False, "bulles": True, "salues": [], "sourdine": [], "retour": False, "range": False, "vivant": True, "version_vue": "", "quota": None, "micro": ""}
 CODEX = {"codex": "Codex", "dewey": "Dewey", "fireball": "Fireball", "hoots": "Hoots", "rocky": "Rocky",
     "seedy": "Seedy", "stacky": "Stacky", "bsod": "BSOD", "null-signal": "Null Signal"}
 TAILLES = ((0, "Comme dans les applications (très petite)"), (0.6, "Petite"), (1, "Normale"), (1.5, "Grande"))
@@ -58,14 +62,30 @@ try:
         VERSION = _f.read().strip()
 except (OSError, ValueError):
     VERSION = ""
-# Petites animations jouees de temps en temps par Claude, selon ce qu'il fait.
-SPONTANES = {
-    "attente": ("jeu_LookingAround", "jeu_Swaying", "jeu_Stretching", "jeu_Turning", "jeu_Waving", "jeu_Cocoa", "jeu_Walking"),
-    "travail": ("jeu_Thinking", "jeu_Lightbulb", "jeu_LookingAround", "jeu_Swaying", "jeu_Desktop"),
-}
-ATTENTE_SPONTANE = {"attente": (12, 30), "travail": (8, 18)}  # secondes entre deux
+# Petites animations jouees d'elles-memes : toujours en rapport avec l'action en cours, l'heure ou la saison.
+# Celles qu'un personnage n'a pas sont ignorees.
+ACTIVITES = (  # (mots de l'action affichee, animations)
+    (r"web|internet|\bsite\b|\burl\b", ("jeu_Browsing", "jeu_LookingAround")),
+    (r"commande|terminal", ("jeu_Terminal", "jeu_Desktop")),
+    (r"[ée]cri|modifi|cr[ée]ation", ("jeu_Laptop",)),
+    (r"lecture|\blit\b|cherche|recherche|liste|regarde|exploration", ("jeu_Reading", "jeu_LookingAroundEyesOnly")),
+    (r"r[ée]fl[ée]|pens[ée]e|raisonne", ("jeu_Thinking",)),
+)
+CALMES = ("jeu_LookingAround", "jeu_LookingAroundEyesOnly", "jeu_Swaying", "jeu_Grooming", "jeu_Yarn", "jeu_Butterfly")
+MOMENTS = (  # (mois, heures, animations)
+    (range(1, 13), range(6, 11), ("jeu_Stretching", "jeu_Croissant")),
+    (range(1, 13), range(12, 14), ("jeu_Fish",)),
+    (range(1, 13), (21, 22, 23, 0, 1, 2, 3, 4, 5), ("jeu_Meditating", "jeu_Kneading")),
+    ((11, 12, 1, 2), range(24), ("jeu_Cocoa",)),
+    ((12,), range(24), ("jeu_Santa",)),
+    ((6, 7, 8), range(9, 20), ("jeu_Shades", "jeu_Hot")),
+)
+JOIES = ("jeu_Waving", "jeu_Jumping", "jeu_JumpingHappy", "jeu_DancingHappy", "jeu_Excited", "jeu_Flipping", "jeu_Yarn", "jeu_Chase")  # double-clic
+ATTENTE_SPONTANE = {"attente": (20, 45), "travail": (8, 16)}  # secondes entre deux
+ENVOI = "Envoi en cours…"
 CHATS = ("mistral", "mistral_large")  # Mistral, et la version dodue pour Mistral Large
-PART_VISIBLE = {"mistral": 0.45, "mistral_large": 0.42}  # range au bord : part qui depasse (sinon 0.36)
+PETIT = {"claude": 0.6, "openai": 0.4}  # cache : sa taille a l'ecran (0.5 pour les chats)...
+PART_VISIBLE = {"claude": 0.5, "openai": 0.5}  # ... et la part qui depasse, en partant du haut (0.65 pour les chats)
 BORD = 3  # pixels : lache contre le bord de l'ecran, il s'y range
 
 
@@ -142,8 +162,6 @@ ETATS_FALLBACK = {
     ("openai", "besoin"): "salut",
     ("openai", "saut"): "termine",
 }
-for _chat in CHATS:
-    ETATS_FALLBACK.update({(_chat, "besoin"): "salut", (_chat, "saut"): "termine", (_chat, "reflexion"): "travail"})
 SOMMEIL_APRES = 60    # secondes sans clavier ni souris
 IMMOBILE_APRES = 120  # secondes de sommeil avant de ne plus bouger
 
@@ -180,12 +198,8 @@ DUREES = {
 # Rythme de Mistral Vibe : 160 ms par image, un tour, puis un long repos.
 DUREES["mistral"] = DUREES["mistral_large"] = {
     "attente": [160] * 26 + [45000],
-    "travail": [160] * 26,
-    "salut": [220, 160, 220, 160],
     "termine": [100] * 4 + [250],
     "pret": [100] * 5 + [1200],
-    "marche_droite": [110] * 4,
-    "marche_gauche": [110] * 4,
     "erreur": [80] * 4 + [1200],
 }
 
@@ -215,7 +229,11 @@ JEUX = {"BreakDancing": "Breakdance", "Climbing": "Escalade", "Cocoa": "Chocolat
     "LookingAroundEyesOnly": "Regarde des yeux", "Meditating": "Méditation", "Pointing": "Montre du doigt", "Running": "Course",
     "Santa": "Père Noël", "Shades": "Lunettes de soleil", "Shivering": "Frissonne", "Sleigh": "Traîneau", "Spark": "Étincelle",
     "Stretching": "Étirement", "Swaying": "Se balance", "Thinking": "Réfléchit", "Turning": "Se retourne", "Walking": "Marche",
-    "Waving": "Fait coucou"}
+    "Waving": "Fait coucou",
+    "ArchedBack": "Dos rond", "Box": "Dans un carton", "Browsing": "Sur le web", "Butterfly": "Papillon", "Chase": "Chasse la souris",
+    "Croissant": "Croissant", "Delegating": "Petits chats", "Fish": "Poisson", "Grooming": "Toilette", "Kneading": "Pétrit son coussin",
+    "Listening": "Écoute", "Painting": "Peinture", "Planning": "Liste de tâches", "Purring": "Ronronne", "Pushing": "Pousse la tasse",
+    "Reading": "Lecture", "Sleeping": "Dodo", "Surprised": "Surpris", "Terminal": "Terminal", "Tie": "Cravate", "Yarn": "Pelote"}
 
 # Etats speciaux : cacher un personnage.
 ETATS_CACHER = ("cache", "caché", "hide", "hidden", "absent", "aucun", "none")
@@ -278,39 +296,53 @@ class Image:
 
 
 def redimensionner_image(image, facteur):
-    largeur = max(1, round(image.largeur * facteur))
-    hauteur = max(1, round(image.hauteur * facteur))
-    source = image.pixels()
-    pixels = bytearray(largeur * hauteur * 4)
-    for y in range(hauteur):
-        source_y = y * image.hauteur // hauteur
-        for x in range(largeur):
-            source_x = x * image.largeur // largeur
-            debut_source = (source_y * image.largeur + source_x) * 4
-            debut_cible = (y * largeur + x) * 4
-            pixels[debut_cible:debut_cible + 4] = source[debut_source:debut_source + 4]
-    return Image(largeur, hauteur, zlib.compress(pixels))
+    return Silhouette(image, tout=True).dessiner(facteur, 1.0, True)
 
 
-def image_rangee(cle, image, a_gauche):
-    """Le petit bout du personnage qui depasse du bord de l'ecran, et sa hauteur dans l'image."""
-    source, l = image.pixels(), image.largeur
-    rangs = [source[y * l * 4:(y + 1) * l * 4] for y in range(image.hauteur)]
-    pleins = [y for y, rang in enumerate(rangs) if any(rang[3::4])]
-    colonnes = [x for x in range(l) if any(rangs[y][x * 4 + 3] for y in pleins)]
-    if not pleins:
-        return image, 0
-    g, d, h, b = colonnes[0], colonnes[-1] + 1, pleins[0], pleins[-1] + 1
-    large = max(8, round((d - g) * PART_VISIBLE.get(cle, 0.36)))
-    if cle in CHATS:  # c'est toujours la tete du chat qui depasse
-        g = d - large
-    elif a_gauche:
-        g = d - large
-    bouts = []
-    for y in range(h, b):
-        pixels = [rangs[y][x * 4:x * 4 + 4] for x in range(g, g + large)]
-        bouts.append(b"".join(reversed(pixels) if cle in CHATS and not a_gauche else pixels))
-    return Image(large, b - h, zlib.compress(b"".join(bouts))), h
+class ImageBrute:
+    """Une image d'un instant, gardee telle quelle."""
+
+    def __init__(self, largeur, hauteur, donnees):
+        self.largeur, self.hauteur, self.donnees = largeur, hauteur, donnees
+
+    def pixels(self):
+        return self.donnees
+
+
+class Silhouette:
+    """Un dessin sans ses bords vides, qu'on peut rapetisser et couper tres vite."""
+
+    def __init__(self, image, tout=False):
+        l, points = image.largeur, array("I", image.pixels())
+        rangs = [points[y * l:(y + 1) * l] for y in range(image.hauteur)]
+        pleins = [y for y, rang in enumerate(rangs) if any(rang)]
+        colonnes = [x for x in range(l) if any(rangs[y][x] for y in pleins)]
+        if tout or not pleins:
+            self.g, self.d, self.h, self.b = 0, l, 0, image.hauteur
+        else:
+            self.g, self.d, self.h, self.b = colonnes[0], colonnes[-1] + 1, pleins[0], pleins[-1] + 1
+        self.rangs = [rang[self.g:self.d] for rang in rangs[self.h:self.b]]
+        self.fait = (None, None)
+
+    def dessiner(self, taille, part, garder=False):
+        """Le haut du dessin (part de 0 a 1), a la taille voulue."""
+        l, h = self.d - self.g, max(1, round((self.b - self.h) * part))
+        largeur, hauteur = max(1, round(l * taille)), max(1, round(h * taille))
+        if self.fait[0] == (largeur, hauteur, h):
+            return self.fait[1]
+        xs = [x * l // largeur for x in range(largeur)]
+        prendre = itemgetter(*xs) if largeur > 1 else lambda rang: (rang[0],)
+        lignes, vu = [], None
+        for y in range(hauteur):
+            source = y * h // hauteur
+            if source != vu:
+                vu, ligne = source, array("I", prendre(self.rangs[source])).tobytes()
+            lignes.append(ligne)
+        donnees = b"".join(lignes)
+        if garder:
+            return Image(largeur, hauteur, zlib.compress(donnees))
+        self.fait = ((largeur, hauteur, h), ImageBrute(largeur, hauteur, donnees))
+        return self.fait[1]
 
 
 def lire_image(chemin):
@@ -473,16 +505,24 @@ class ImageVol:
                 c = self.couleurs[couleur] = tuple(bytes.fromhex(couleur[1:])[::-1]) + (255,)
             for ligne in grille[y - self.y0:y - self.y0 + h]:
                 ligne[x - self.x0:x - self.x0 + w] = [c] * w
-        tampon = bytearray(self.largeur * self.hauteur * 4)
         colonnes = self.parts(self.gauche, self.largeur, self.x0, self.x1)
-        n = 0
+        grille = [tuple(rang) for rang in grille]
+        faites, lignes = {}, []
         for rangs in self.parts(self.haut, self.hauteur, self.y0, self.y1):
-            for cases in colonnes:
-                touches = [(grille[j][i], q * p) for j, q in rangs for i, p in cases if grille[j][i]]
-                if touches:
-                    tampon[n:n + 4] = bytes(min(255, int(sum(c[k] * p for c, p in touches) + 0.5)) for k in range(4))
-                n += 4
-        return bytes(tampon)
+            cle = tuple((grille[j], q) for j, q in rangs)
+            if cle not in faites:  # beaucoup de lignes sont identiques : une seule est calculee
+                ligne = []
+                for cases in colonnes:
+                    touches = [(rang[i], q * p) for rang, q in cle for i, p in cases if rang[i]]
+                    if not touches:
+                        ligne.append(b"\0\0\0\0")
+                    elif len(touches) == 1 and touches[0][1] > 0.999:
+                        ligne.append(bytes(touches[0][0]))
+                    else:
+                        ligne.append(bytes(min(255, int(sum(c[k] * p for c, p in touches) + 0.5)) for k in range(4)))
+                faites[cle] = b"".join(ligne)
+            lignes.append(faites[cle])
+        return b"".join(lignes)
 
 
 class GestionnaireHTTP(BaseHTTPRequestHandler):
@@ -549,6 +589,8 @@ class GestionnaireHTTP(BaseHTTPRequestHandler):
         evenements = []
         if isinstance(donnees.get("bulle"), dict):
             evenements.append({"bulle": donnees["bulle"]})
+        if isinstance(donnees.get("quota"), dict):
+            evenements.append({"quota": donnees["quota"]})
         if "etat" in donnees or "state" in donnees:
             evenements.append({
                 "personnage": donnees.get("personnage", "lesdeux"),
@@ -564,6 +606,10 @@ class GestionnaireHTTP(BaseHTTPRequestHandler):
             })
         self.app.file_evenements.put(evenements)
         self._envoyer(200, {"ok": True, "recu": evenements})
+
+
+class Serveur(ThreadingHTTPServer):
+    allow_reuse_address = False  # sinon Windows laisse deux compagnons prendre le meme port
 
 
 class Application:
@@ -592,12 +638,20 @@ class Application:
         except (OSError, ValueError):
             pass
         self.range = bool(self.reglages["range"])  # au bord de l'ecran : un petit bout depasse
-        self.loge = self.range and bool(self.reglages["loge"])  # "ferme" : cache dans la fenetre de l'application
+        self.reglages.pop("loge", None)  # ancien reglage : il n'y a plus qu'une facon de le cacher
         self.appli = None
+        self.abri = abri.Abri(self.fenetre_application)
         self.version = "v" + VERSION if VERSION else ""
         self.prochain_spontane = 0.0
+        self.activite = self.dernier_geste = None  # ce que fait l'IA, et la derniere animation spontanee
+        self.caresse = False  # la souris est sur le chat
         self.maj = {"texte": "", "trouvee": None, "occupe": False, "manuel": False, "prochaine": time.monotonic() + 60, "rappel": 0.0}
         self.rangees = {}
+        self.anime = True  # faux pendant les tests : tout arrive tout de suite
+        self.trajets = {}  # personnages caches, ou en chemin entre leur place et la cachette
+        self.retard = [0.0, 0.0, 0.0, 0.0]  # ecart (x, y) a rattraper en douceur, et sa vitesse
+        self.dernier_avance = self.coucou = time.monotonic()
+        self.rapides = set()  # ce qui bouge en ce moment
         k = self.noyau = ctypes.WinDLL("kernel32")
         k.CreateEventW.restype = wintypes.HANDLE
         k.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
@@ -608,6 +662,9 @@ class Application:
         self.bulles = bulles.Bulles(self, Fenetre)
         self.mini = bulles.MiniChat(self)
         self.voix = voix.Voix(self)
+        self.dictee = voix.Dictee(self)
+        self.icones = {}
+        self.quota_en_lecture = False
         self.menu = menu.Menu(self, Fenetre)
 
         self.charger_images()
@@ -621,6 +678,7 @@ class Application:
     # ------------------------------------------------------------------ images
     def charger_images(self):
         echelles = lire_taille(self.reglages.get("taille", 1))
+        bulles.regler_echelle(self.reglages.get("taille", 1), self.root)
         self.largeur_case = self.hauteur_case = 1
         self.rangees = {}
         for cle in NOMS:
@@ -639,12 +697,12 @@ class Application:
 
     def animations(self, cle):
         """Animations du mini-jeu, a jouer depuis le menu."""
-        dossier = self.dossier_officiel(cle)
+        dossier = os.path.join(DOSSIER_IMAGES, cle) if cle in CHATS else self.dossier_officiel(cle)
         noms = sorted(os.listdir(dossier)) if os.path.isdir(dossier) else []
         return [nom[:-5] for nom in noms if nom.startswith("jeu_") and nom.endswith(".json")]
 
     def lire_planche(self, cle, etat, echelles):
-        dossier = self.dossier_officiel(cle)
+        dossier = os.path.join(DOSSIER_IMAGES, cle) if cle in CHATS else self.dossier_officiel(cle)
         try:
             with open(os.path.join(dossier, etat + ".json"), "r", encoding="utf-8") as f:
                 donnees = json.load(f)
@@ -718,11 +776,12 @@ class Application:
 
     def montrer(self, cle, image):
         self.persos[cle]["image"] = image
-        if self.range:
-            if not self.masque:
-                self.montrer_range(cle)
+        if self.range or cle in self.trajets:
+            if not self.masque and not self.anime:
+                self.avancer_cachette(cle, 0.0)
         elif not self.masque and (cle != "claude" or self.vol is None):
-            self.fenetres[cle].afficher(image, *self.coin(cle, image))
+            x, y = self.coin(cle, image)
+            self.fenetres[cle].afficher(image, x + round(self.retard[0]), y + round(self.retard[1]))
 
     def fenetre_application(self):
         """La fenetre de France Student IA, ou None."""
@@ -744,73 +803,149 @@ class Application:
         self.appli = trouve[0] if trouve else None
         return self.appli
 
-    def cadre_application(self):
-        """Interieur de la fenetre de l'application si elle est devant, sinon None."""
-        hwnd = self.fenetre_application()
-        u = ctypes.WinDLL("user32")
-        u.GetForegroundWindow.restype = wintypes.HWND
-        if not hwnd or u.IsIconic(wintypes.HWND(hwnd)):
-            return None
-        devant, pid = u.GetForegroundWindow(), wintypes.DWORD()
-        u.GetWindowThreadProcessId(wintypes.HWND(devant), ctypes.byref(pid))
-        if devant != hwnd and pid.value != os.getpid():
-            return None
-        r, p = wintypes.RECT(), wintypes.POINT(0, 0)
-        u.GetClientRect(wintypes.HWND(hwnd), ctypes.byref(r))
-        u.ClientToScreen(wintypes.HWND(hwnd), ctypes.byref(p))
-        return p.x, p.y, p.x + r.right, p.y + r.bottom
+    # ------------------------------------------- mouvements en douceur
+    def minuterie(self, nom, oui):
+        """Horloge precise de Windows, seulement pendant qu'une chose bouge."""
+        avant = bool(self.rapides)
+        (self.rapides.add if oui else self.rapides.discard)(nom)
+        if avant != bool(self.rapides):
+            w = ctypes.windll.winmm
+            (w.timeEndPeriod if avant else w.timeBeginPeriod)(1)
 
-    def montrer_loge(self, cle):
-        """Cache dans la fenetre de l'application : un tout petit bout, sur son bord droit."""
-        cadre = self.cadre_application()
-        if not cadre:
-            self.fenetres[cle].cacher()
-            return
-        if (cle, "loge") not in self.rangees:
-            image, _ = image_rangee(cle, self.images[cle]["attente"][0], False)
-            self.rangees[cle, "loge"] = redimensionner_image(image, min(1, 40 / image.hauteur))
-        image = self.rangees[cle, "loge"]
-        _, haut, droite, bas = cadre
-        self.fenetres[cle].afficher(image, droite - image.largeur, haut + (bas - haut) * 2 // 3)
+    def adoucir(self, duree, pas, fin=None):
+        """Appelle pas(0 a 1) jusqu'a la fin, en ralentissant a l'arrivee."""
+        debut, nom = time.monotonic(), object()
 
-    def montrer_range(self, cle):
-        if self.loge:
-            return self.montrer_loge(cle)
-        repos = self.images[cle]["attente"][0]
-        x, y = self.coin(cle, repos)
-        g, haut, d, bas = self.zone_travail(x + repos.largeur // 2, y + repos.hauteur // 2)
-        a_gauche = x + repos.largeur / 2 < (g + d) / 2
-        if (cle, a_gauche) not in self.rangees:
-            self.rangees[cle, a_gauche] = image_rangee(cle, repos, a_gauche)
-        image, decalage = self.rangees[cle, a_gauche]
-        y = max(haut, min(y + decalage, bas - image.hauteur))
-        self.fenetres[cle].afficher(image, g if a_gauche else d - image.largeur, y)
+        def suite():
+            t = min(1.0, (time.monotonic() - debut) / duree) if self.anime else 1.0
+            self.minuterie(nom, t < 1)
+            pas(1 - (1 - t) ** 3)
+            if t < 1:
+                self.root.after(7, suite)
+            elif fin:
+                fin()
+
+        suite()
+
+    def retarder(self, dx, dy):
+        """Sa place vient de changer d'un coup : il la rejoint en glissant."""
+        if self.anime:
+            self.retard[0] += dx
+            self.retard[1] += dy
+
+    def avancer_retard(self, dt):
+        r = self.retard
+        if not any(r):
+            return False
+        for i in (0, 1):
+            r[i], r[i + 2] = abri.ressort(r[i], r[i + 2], 0.0, 14, dt)
+        if max(abs(r[0]), abs(r[1])) < 0.5:
+            self.retard = [0.0] * 4
+        self.replacer()
+        return any(self.retard)
+
+    def silhouette(self, cle):
+        if cle not in self.rangees:
+            self.rangees[cle] = Silhouette(self.images[cle]["attente"][0])
+        return self.rangees[cle]
+
+    def ancre(self, cle):
+        """Le milieu de ses pieds quand il est chez lui."""
+        s, (x, y) = self.silhouette(cle), self.coin(cle, self.images[cle]["attente"][0])
+        return x + (s.g + s.d) / 2, y + s.b
+
+    def partir(self, cle, chez_lui=True):
+        x, y = self.ancre(cle) if chez_lui else self.abri.place
+        petit = PETIT.get(cle, 0.5) / facteur_taille(cle, self.reglages["taille"])
+        self.trajets[cle] = {"x": x, "y": y, "taille": 1.0 if chez_lui else petit, "part": 1.0 if chez_lui else 0.0,
+            "vx": 0.0, "vy": 0.0, "vtaille": 0.0, "vpart": 0.0, "coin": self.abri.origine()}
+
+    def avancer_cachette(self, cle, dt):
+        """Un pas vers la cachette, ou vers chez lui. Vrai tant qu'il bouge."""
+        s, f, m = self.silhouette(cle), self.fenetres[cle], self.trajets.get(cle)
+        petit = PETIT.get(cle, 0.5) / facteur_taille(cle, self.reglages["taille"])
+        if self.range:
+            if not self.abri.pret:
+                return False  # la cachette n'est pas encore reperee : il attend sans bouger
+            place = self.abri.place
+            if not m:
+                if not place:
+                    f.cacher()
+                    return False
+                self.partir(cle, False)
+                m = self.trajets[cle]
+            coin = self.abri.origine()
+            m["x"] += coin[0] - m["coin"][0]  # la fenetre bouge : il reste colle a elle
+            m["y"] += coin[1] - m["coin"][1]
+            m["coin"] = coin
+            if place:
+                x, y = place[0] - round((s.d - s.g) * petit) / 2, place[1]
+                if m["part"] < 0.03:  # il etait cache : il sort de terre au bon endroit
+                    m.update(x=x, y=y, vx=0.0, vy=0.0, taille=petit, vtaille=0.0)
+                part = PART_VISIBLE.get(cle, 0.65)
+                if self.anime and math.hypot(m["x"] - x, m["y"] - y) > 40:
+                    part = 1.0  # en chemin, on le voit en entier
+                elif self.regarde(cle):
+                    part = min(1.0, part + 0.3)
+            else:
+                x, y, part = m["x"], m["y"], 0.0  # application couverte : il s'enfonce
+            but = {"x": x, "y": y, "taille": petit, "part": part}
+        elif m:
+            x, y = self.ancre(cle)
+            but = {"x": x, "y": y, "taille": 1.0, "part": 1.0}
+        else:
+            return False
+        for nom, force in (("x", 13), ("y", 13), ("taille", 13), ("part", 30 if not but["part"] else 14)):
+            if self.anime:
+                m[nom], m["v" + nom] = abri.ressort(m[nom], m["v" + nom], but[nom], force, dt)
+            else:
+                m[nom] = but[nom]
+        arrive = max(abs(m["x"] - but["x"]), abs(m["y"] - but["y"])) < 0.5 and max(abs(m["taille"] - but["taille"]), abs(m["part"] - but["part"])) < 0.004
+        if arrive:
+            m.update(but, vx=0.0, vy=0.0, vtaille=0.0, vpart=0.0)
+            if not self.range:
+                del self.trajets[cle]
+                self.montrer(cle, self.persos[cle]["image"] or self.images[cle]["attente"][0])
+                return False
+        if m["part"] < 0.03:
+            f.cacher()
+        else:
+            image = s.dessiner(m["taille"], min(1.0, m["part"]))
+            f.afficher(image, round(m["x"] - image.largeur / 2), round(m["y"]) - image.hauteur)
+        return not arrive
+
+    def regarde(self, cle):
+        """Cache, il se redresse sous la souris, et jette un oeil de temps en temps."""
+        if not self.anime:
+            return False
+        maintenant = time.monotonic()
+        if maintenant > self.coucou + 1.2:
+            self.coucou = maintenant + random.uniform(20, 50)
+        return self.survole(cle) or (self.reglages["vivant"] and maintenant >= self.coucou)
 
     def prevenir_connecteur(self):
         """Range : le connecteur ne lit plus rien. Ressorti : il relit tout de suite."""
+        self.abri.activer(self.range)
         if self.range:
             self.noyau.SetEvent(self.signal_range)
         else:
             self.noyau.ResetEvent(self.signal_range)
             self.noyau.SetEvent(self.signal_relire)
 
-    def loger(self):
-        """"Fermer" : il se cache dans la fenetre de France Student IA, sans s'arreter."""
-        self.masquer(False)
-        self.ranger(True, True)
-
-    def ranger(self, oui=True, loge=False):
-        """Range le personnage au bord de l'ecran (un petit bout depasse), ou le ressort."""
-        if self.range == oui and self.loge == loge:
+    def ranger(self, oui=True):
+        """Cache le personnage derriere la barre du compte (un petit bout depasse), ou le ressort."""
+        if self.range == oui:
             return
         self.mini.fermer()
         self.menu.fermer()
         self.voix.arreter()
         self.vol = self.glisse = None
         self.range = oui
-        self.loge = loge
+        self.retard = [0.0] * 4
+        for cle, perso in self.persos.items():
+            if perso["visible"] and not self.masque and cle not in self.trajets and (oui and self.fenetres[cle].visible):
+                self.partir(cle)
         self.regler("range", oui)
-        self.regler("loge", loge)
         self.prevenir_connecteur()
         for cle, perso in self.persos.items():
             if perso["visible"]:
@@ -828,12 +963,13 @@ class Application:
         return e.x_root <= g + BORD or e.x_root >= d - 1 - BORD
 
     def ranger_ici(self, cle, e):
-        """Lache contre le bord : il s'y range, et ressortira juste a cote."""
+        """Lache contre le bord de l'ecran : il va se cacher, et ressortira juste a cote."""
         if cle == "claude":
             self.poser_ici()
             self.vol = None
         g, _, d, _ = self.zone_travail(e.x_root, e.y_root)
         x, _, l, _ = self.corps(cle)
+        self.partir(cle)  # il part de l'endroit ou on le lache
         self.place = (self.place[0] + round(max(g + 16, min(x, d - 16 - l)) - x), self.place[1])
         self.enregistrer_position()
         self.ranger()
@@ -855,6 +991,9 @@ class Application:
         if self.range:
             self.glisse = {"cle": cle, "range": True}
             return
+        if self.trajets.pop(cle, None):  # attrape en chemin : il est deja arrive
+            self.montrer(cle, self.persos[cle]["image"])
+        self.retard = [0.0] * 4
         self.glisse = {"cle": cle, "x": e.x_root, "y": e.y_root, "bouge": False,
             "place": (self.place[0], self.place[1] + self.ecart), "points": [(e.time, e.x_root, e.y_root)],
             "repere": (e.x_root, e.y_root)}
@@ -931,6 +1070,8 @@ class Application:
             self.enregistrer_position()
             self.finir_geste(g["cle"])
         else:
+            if g["cle"] in CHATS and self.persos[g["cle"]]["etat"] == "attente":
+                self.commencer_geste(g["cle"], "ordinateur")
             self.mini.ouvrir()
         self.glisse = None
 
@@ -954,7 +1095,10 @@ class Application:
         rect = self.corps(cle)
         x = g + 16 if a_gauche else d - 16 - rect[2]
         y = h + 16 if en_haut else b - 16 - rect[3]
+        avant = self.place
         self.place = (self.place[0] + round(x - rect[0]), self.place[1] + round(y - rect[1]))
+        if cle != "claude":
+            self.retarder(avant[0] - self.place[0], avant[1] - self.place[1])
         if cle == "claude":
             self.enregistrer_position()
             self.vol.lacher((0.0, 0.0))
@@ -965,6 +1109,9 @@ class Application:
         """Vrai si la souris est sur le personnage (hors deplacement)."""
         f = self.fenetres[cle]
         x, y = self.root.winfo_pointerxy()
+        if cle in CHATS and not self.range:  # sans ce qui l'entoure (bulle, ecran, flocons...)
+            g, h, l, b = self.corps(cle)
+            return not self.glisse and g <= x < g + l and h <= y < h + b
         return not self.glisse and f.x <= x < f.x + f.l and f.y <= y < f.y + f.h
 
     # --------------------------------------------------------- Clawd en vol
@@ -1012,12 +1159,16 @@ class Application:
             return None  # range : ni bulle ni mini-chat
         for cle in ("openai",) + CHATS + ("claude",):
             f = self.fenetres[cle]
+            if cle in self.trajets and self.persos[cle]["visible"] and not self.masque:
+                return tuple(int(v) for v in self.corps(cle))  # il revient : les bulles l'attendent a sa place
             if self.persos[cle]["visible"] and f.visible:
                 if cle == "claude":
                     h = round(17 * TAILLE_CASE)
                     if isinstance(f.image, ImageVol):
                         return f.x, f.y, f.l, f.h
                     return f.x + f.l // 2 - round(12 * TAILLE_CASE), f.y + f.h - f.image.sol - h, round(24 * TAILLE_CASE), h
+                if cle in CHATS:  # ses images n'ont pas toutes la meme taille
+                    return tuple(int(v) for v in self.corps(cle))
                 return self.sans_bords(cle, f.x, f.y, f.l, f.h)
         return None
 
@@ -1042,6 +1193,52 @@ class Application:
                 json.dump(self.reglages, f)
         except OSError:
             pass
+
+    def recevoir_quota(self, d):
+        """Le quota lu sur la page « Usage » de l'application."""
+        try:
+            utilise, minutes = float(d["utilise"]), float(d.get("minutes") or 0)
+        except (KeyError, TypeError, ValueError):
+            return
+        vu = time.time()
+        self.regler("quota", {"reste": round(min(100, max(0, 100 - utilise))), "vu": vu, "fin": vu + minutes * 60 if minutes else 0})
+        if self.menu.ouvert:
+            self.menu.dessiner()
+
+    def icone(self, cle):
+        """Le personnage lui-meme, sans ses bords vides, pour le haut du menu."""
+        chemin = self.images[cle]["attente"].chemins[0]
+        if self.icones.get(cle, ("",))[0] != chemin:
+            self.icones[cle] = (chemin, Silhouette(lire_image(chemin)).dessiner(1, 1.0))
+        return self.icones[cle][1]
+
+    def quota(self):
+        """Pour le cercle en haut du menu : (part utilisee ou None, texte, quand il a ete lu)."""
+        q, maintenant = self.reglages.get("quota"), time.time()
+        if self.quota_en_lecture:
+            return None, "…", "lecture"
+        if not isinstance(q, dict) or not {"reste", "vu", "fin"} <= set(q) or q["fin"] and maintenant >= q["fin"] or maintenant - q["vu"] > 86400:
+            return None, "Quota ?", "clique"
+        jour = time.localtime(q["vu"])[:3] == time.localtime(maintenant)[:3]
+        return (100 - q["reste"]) / 100, "%d %%" % (100 - q["reste"]), time.strftime("à %H:%M" if jour else "hier %H:%M", time.localtime(q["vu"]))
+
+    def lire_quota(self):
+        """Un clic sur le cercle : la page « Usage » s'ouvre dans l'application, est lue, puis refermee."""
+        if self.quota_en_lecture:
+            return
+        self.quota_en_lecture = True
+        self.menu.dessiner()
+
+        def recu(d):
+            self.quota_en_lecture = False
+            if d and "utilise" in d:
+                self.recevoir_quota(d)
+            else:
+                self.bulles.informer("Quota illisible", (d or {}).get("erreur") or "La page « Usage » n'a pas répondu.", 12)
+                if self.menu.ouvert:
+                    self.menu.dessiner()
+
+        self.demander(["quota"], recu)
 
     def ouvrir_application(self, chat=None):
         """Met France Student IA au premier plan, sur la bonne discussion."""
@@ -1072,6 +1269,8 @@ class Application:
         """Demande a pilote.py d'agir dans l'application, sans bloquer l'animation."""
         if action == "dictee":
             self.ouvrir_application()
+        if action == "envoyer" and not self.voix.active:  # on voit tout de suite que c'est parti
+            self.bulles.informer(ENVOI, texte or "Pièce jointe", 240 if fichiers else 30)
 
         def lancer(*options, entree=""):
             r = subprocess.run([sys.executable, os.path.join(DOSSIER, "pilote.py"), *options], input=entree.encode("utf-8"),
@@ -1080,14 +1279,14 @@ class Application:
 
         def travailler():
             try:
-                resultat = lancer("chat", chat) if chat and chat.startswith("/chat/") else "ok"
-                if resultat == "ok" and action != "chat":
-                    if chat:
-                        time.sleep(0.4)
-                    resultat = lancer(action, *fichiers, entree=texte)
+                ici = chat and chat.startswith("/chat/")
+                if action == "chat":
+                    resultat = lancer("chat", chat) if ici else "ok"
+                else:
+                    resultat = lancer(action, *fichiers, *(["--chat=" + chat] if ici else []), entree=texte)
             except (OSError, subprocess.SubprocessError):
                 resultat = "Action impossible."
-            self.file_evenements.put([{"fait": resultat, "texte": texte, "action": action, "fichiers": list(fichiers)}])
+            self.file_evenements.put([{"fait": resultat, "texte": texte, "action": action, "fichiers": list(fichiers), "chat": chat}])
 
         threading.Thread(target=travailler, daemon=True).start()
 
@@ -1129,7 +1328,7 @@ class Application:
 
     def surprise(self, cle):
         self.mini.fermer()  # le double-clic joue une animation, sans la barre
-        jeux = ["travail"] if cle in CHATS else self.animations(cle)  # un clic relance le chat, comme dans Vibe
+        jeux = [nom for nom in JOIES if self.images[cle].get(nom)]
         if jeux and self.persos[cle]["etat"] in ("attente", "travail") and not self.vol:
             self.commencer_geste(cle, random.choice(jeux))
 
@@ -1193,6 +1392,8 @@ class Application:
     def finir_geste(self, cle):
         """Reprend l'animation de l'etat au debut, comme les applications."""
         perso = self.persos[cle]
+        if perso["geste"] and perso["geste"]["nom"] != perso["etat"]:
+            self.images[cle][perso["geste"]["nom"]].vider()
         perso["geste"] = None
         perso["index"] = 0
         planche = self.images[cle][perso["etat"]]
@@ -1214,22 +1415,32 @@ class Application:
         self.vu = vu
         return maintenant - self.derniere_action
 
-    def vie_de_clawd(self, perso, maintenant):
-        """Regles du Clawd de l'application Claude : endormi, reveille."""
+    def sommeil(self, cle, perso, maintenant):
+        """Regles du Clawd de l'application Claude : endormi, reveille. Le chat de Mistral fait pareil."""
         inactif = self.inactivite(maintenant)
-        if perso["etat"] != "attente" or not self.images["claude"].get("sieste"):
+        if perso["etat"] != "attente" or not self.images[cle].get("sieste"):
             self.derniere_action = maintenant
             return
         geste = perso["geste"]
         if perso["sommeil"]:
             if inactif < 1:
                 perso["sommeil"] = None
-                self.commencer_geste("claude", "etirement")
-            elif geste and maintenant - perso["sommeil"] > IMMOBILE_APRES and geste["index"] == len(self.images["claude"]["sieste"]) - 1:
+                self.commencer_geste(cle, "etirement")
+            elif geste and maintenant - perso["sommeil"] > IMMOBILE_APRES and geste["index"] == len(self.images[cle]["sieste"]) - 1:
                 geste["suivant"] = maintenant + 3600
         elif inactif >= SOMMEIL_APRES and not geste:
             perso["sommeil"] = maintenant
-            self.commencer_geste("claude", "sieste")
+            self.commencer_geste(cle, "sieste")
+
+    def caresser(self, cle, perso):
+        """Il ronronne une fois quand la souris passe sur lui ; s'il attendait d'etre vu, c'est fait."""
+        dessus = self.survole(cle)
+        if dessus and not self.caresse and not perso["sommeil"]:
+            if perso["etat"] == "pret":
+                perso["etat"] = "attente"
+            if perso["etat"] == "attente" and not perso["geste"]:
+                self.commencer_geste(cle, "jeu_Purring")
+        self.caresse = dessus
 
     def vie_de_codex(self, cle, perso):
         """Il saute quand la souris passe sur lui."""
@@ -1336,28 +1547,53 @@ class Application:
                 self.bulles.informer("Mise à jour installée", "Tu as maintenant la version %s." % VERSION, 12)
             self.regler("version_vue", VERSION)
 
-    def spontane(self, perso, maintenant):
-        """De temps en temps, Claude fait une petite animation de lui-meme."""
+    def action_en_cours(self):
+        """Les animations qui vont avec ce que l'IA fait en ce moment (vide : rien de precis)."""
+        encours = [b for b in self.bulles.liste.values() if b["niveau"] == "running"]
+        if encours:
+            texte = max(encours, key=lambda b: b["depuis"])["texte"][:80].lower()
+            for mots, noms in ACTIVITES:
+                if re.search(mots, texte):
+                    return noms
+        return ()
+
+    def au_repos(self):
+        """Les animations calmes, avec celles de l'heure et de la saison."""
+        t = time.localtime()
+        return CALMES + sum((noms for mois, heures, noms in MOMENTS if t.tm_mon in mois and t.tm_hour in heures), ())
+
+    def spontane(self, cle, perso, maintenant):
+        """De temps en temps, une petite animation en rapport avec ce qui se passe."""
         etat = perso["etat"]
-        if perso["geste"] or perso["sommeil"] or etat not in SPONTANES or not self.reglages["vivant"]:
+        if perso["geste"] or perso["sommeil"] or etat not in ATTENTE_SPONTANE or not self.reglages["vivant"]:
             self.prochain_spontane = 0.0
             return
+        noms = self.action_en_cours() if etat == "travail" else self.au_repos()
+        if etat == "travail" and noms != self.activite:
+            self.activite = noms
+            self.prochain_spontane = maintenant if noms else 0.0  # nouvelle action : on la montre tout de suite
         if not self.prochain_spontane:
             self.prochain_spontane = maintenant + random.uniform(*ATTENTE_SPONTANE[etat])
         elif maintenant >= self.prochain_spontane:
             self.prochain_spontane = 0.0
-            noms = [nom for nom in SPONTANES[etat] if self.images["claude"].get(nom)]
+            if cle == "openai":
+                if etat == "travail":
+                    self.finir_geste(cle)  # ses dessins s'arretent apres trois tours : il s'y remet
+                return
+            noms = [nom for nom in noms if self.images[cle].get(nom)]
+            noms = [nom for nom in noms if nom != self.dernier_geste or len(noms) == 1]
             if noms:
-                self.commencer_geste("claude", random.choice(noms))
-                if perso["geste"]:
-                    perso["geste"]["fin"] = maintenant + 5
+                self.dernier_geste = random.choice(noms)
+                self.commencer_geste(cle, self.dernier_geste)
 
     def animer(self, cle, perso, maintenant):
-        if cle == "claude":
-            self.vie_de_clawd(perso, maintenant)
-            self.spontane(perso, maintenant)
-        else:
+        if cle == "openai":
             self.vie_de_codex(cle, perso)
+        else:
+            self.sommeil(cle, perso, maintenant)
+            if cle in CHATS:
+                self.caresser(cle, perso)
+        self.spontane(cle, perso, maintenant)
         geste = perso["geste"]
         courant = geste or perso
         if maintenant < courant["suivant"]:
@@ -1390,6 +1626,7 @@ class Application:
             self.vol = None
         if self.glisse and self.glisse["cle"] == cle:
             self.glisse = None
+        self.trajets.pop(cle, None)
         self.fenetres[cle].cacher()
         for planche in self.images[cle].values():
             planche.vider()
@@ -1403,9 +1640,13 @@ class Application:
             perso["geste"] = perso["sommeil"] = None
             self.derniere_action = time.monotonic()
         else:
-            etat = EQUIVALENTS_CODEX.get(etat, etat)
+            if cle == "openai" or etat == "termine":
+                etat = EQUIVALENTS_CODEX.get(etat, etat)
             if etat == "travail" and perso["etat"] == "travail" and not apparait:
                 return True  # deja au travail : on ne coupe pas l'animation
+            if cle in CHATS and etat != perso["etat"]:
+                perso["geste"] = perso["sommeil"] = None  # un jeu ne continue pas pendant le travail
+                self.derniere_action = time.monotonic()
         if not self.images[cle].get(etat):
             etat = "attente"
         planche = self.images[cle][etat]
@@ -1463,7 +1704,7 @@ class Application:
                 self.voix.nouvelle(evt["bulle"])
                 continue
             if "voix" in evt:
-                self.voix.recevoir(evt["voix"], evt["de"])
+                (self.dictee if evt["de"] is self.dictee.programme else self.voix).recevoir(evt["voix"], evt["de"])
                 continue
             if evt.get("raccourci") == 2:
                 self.ranger(False)
@@ -1483,14 +1724,19 @@ class Application:
             if "retour" in evt:
                 evt["retour"](evt["reponse"])
                 continue
+            if "quota" in evt:
+                self.recevoir_quota(evt["quota"])
+                continue
             if "fait" in evt:
+                if self.bulles.liste.get("info", {}).get("titre") == ENVOI:
+                    self.bulles.liste.pop("info")
                 if self.voix.active and evt["action"] == "envoyer":
                     if evt["fait"] != "ok":
                         self.voix.echec_envoi(evt["fait"])
                 elif evt["fait"] != "ok":
                     self.bulles.informer("Ça n'a pas marché", evt["fait"], 12)
                     if evt["texte"] or evt["fichiers"]:  # le message n'est pas perdu : il revient dans la barre
-                        self.mini.ouvrir()
+                        self.mini.ouvrir(evt.get("chat"))
                         if self.mini.top:
                             if evt["texte"]:
                                 self.mini.effacer_invite()
@@ -1561,6 +1807,7 @@ class Application:
                 au_dessus = h - self.hauteur_case - 10
                 nouveau = au_dessus if au_dessus >= 0 or h < 0 else b + 10
         if nouveau - y != self.ecart:
+            self.retarder(0, y + self.ecart - nouveau)
             self.ecart = nouveau - y
             self.replacer()
 
@@ -1665,10 +1912,18 @@ class Application:
         except queue.Empty:
             pass
 
+        dt = min(0.04, maintenant - self.dernier_avance)
+        self.dernier_avance = maintenant
         if self.vol:
             self.avancer_vol(maintenant)
+        bouge = self.avancer_retard(dt)
         for cle, perso in self.persos.items():
-            if perso["visible"] and not self.range and not (cle == "claude" and self.vol):
+            if not perso["visible"] or (cle == "claude" and self.vol):
+                continue
+            if self.range or cle in self.trajets:
+                if not self.masque:
+                    bouge = self.avancer_cachette(cle, dt) or bouge
+            else:
                 self.animer(cle, perso, maintenant)
         if self.reglages["demande"] and not self.range and not self.masque and not self.mini.top and not self.menu.ouvert and ctypes.windll.user32.GetAsyncKeyState(1) & 0x8000:
             x, y = self.root.winfo_pointerxy()
@@ -1681,15 +1936,13 @@ class Application:
 
         # Reveil suivant : au prochain changement d'image, sinon dans 250 ms
         # (500 ms quand aucun personnage n'est affiche, tres vite pendant un vol).
-        if self.vol or self.menu.ouvert:
-            self.reveil = self.root.after(8 if self.vol else 30, self.ticks)
+        rapide = bool(self.vol or bouge or self.menu.bouge)
+        self.minuterie("dessin", rapide)
+        if rapide or self.menu.ouvert:
+            self.reveil = self.root.after(7 if rapide else 15, self.ticks)
             return
-        if self.range:  # dessin fixe : presque aucun reveil
-            if self.loge and not self.masque:  # il suit la fenetre de l'application
-                for cle, perso in self.persos.items():
-                    if perso["visible"]:
-                        self.montrer_loge(cle)
-            self.reveil = self.root.after(500, self.ticks)
+        if self.range:  # immobile : on surveille seulement la barre du compte et son menu
+            self.reveil = self.root.after(200 if self.abri.calme else 40, self.ticks)
             return
         echeance = maintenant + 0.5
         for perso in self.persos.values():
@@ -1702,7 +1955,7 @@ class Application:
         GestionnaireHTTP.app = self
         for port in range(PORT_DEPART, PORT_DEPART + NB_PORTS):
             try:
-                serveur = ThreadingHTTPServer(("127.0.0.1", port), GestionnaireHTTP)
+                serveur = Serveur(("127.0.0.1", port), GestionnaireHTTP)
             except OSError:
                 continue
             serveur.daemon_threads = True

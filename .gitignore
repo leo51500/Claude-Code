@@ -22,3 +22,4 @@ outils/generer_images_ancien.py
 moteur/target/
 connecteur.exe
 erreurs.log
+dernier_envoi.txt

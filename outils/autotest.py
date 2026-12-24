@@ -33,6 +33,10 @@ compagnon.FICHIER_POSITION = os.path.join(DOSSIER_ESSAI, "position.json")
 OUVRIR = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
 
 app = compagnon.Application()
+# La cachette est simulee : les tests ne dependent pas de la vraie application.
+app.abri.activer(False)
+app.abri = SimpleNamespace(place=(500, 400), activer=lambda oui: None, pret=True, calme=False, origine=lambda: (0, 0))
+app.anime = False  # les mouvements ont leur propre test
 resultats = []
 erreurs = []
 arret_ok = [False]
@@ -167,12 +171,23 @@ def tester_reglages():
         app.changer_etat("claude", "attente")
         app.appliquer_evenements([{"raccourci": 1}])
         f = app.fenetres["claude"]
-        g, _, d, _ = app.zone_travail(f.x + 1, f.y + 1)
-        noter(app.range and f.visible and 8 <= f.l < 100 and (f.x == g or f.x + f.l == d),
-            "Ctrl+Alt+C range le personnage au bord, un bout dépasse (%d px)" % f.l)
+        noter(app.range and f.visible and 8 <= f.l < 100 and (f.x + f.l, f.y + f.h) == (500, 400),
+            "Ctrl+Alt+C le cache derrière la barre du compte, un bout dépasse (%d x %d px)" % (f.l, f.h))
+        app.abri.place = (520, 200)
+        app.replacer()
+        noter((f.x + f.l, f.y + f.h) == (520, 200), "menu du compte ouvert : il passe au-dessus")
+        app.abri.place = None
+        app.replacer()
+        noter(not f.visible, "application couverte ou réduite : il disparaît avec elle")
+        app.abri.place = (500, 400)
+        app.replacer()
+        cadre, barre, menu = (0, 0, 1000, 800), (8, 744, 248, 784), (8, 535, 296, 736)
+        choisir = compagnon.abri.choisir
+        noter(choisir(barre, None, cadre) == (236, 744) and choisir(barre, menu, cadre)[1] == 535
+            and choisir((8, 744, 40, 784), None, cadre)[1] == choisir(None, None, cadre)[1] == 800, "cachette : barre, menu ouvert, menu latéral replié")
         noter(app.mascotte() is None and app.reglages["range"], "rangé : ni bulle ni mini-chat, choix retenu")
-        noter([ligne[1] for ligne in (setattr(app.menu, "page", "accueil"), app.menu.lignes())[1]][1] == "Ressortir",
-            "rangé : le menu propose de le ressortir")
+        noter([ligne[1] for ligne in (setattr(app.menu, "page", "accueil"), app.menu.lignes())[1]][1] == "Montrer",
+            "caché : le menu propose de le montrer")
         app.debut_glisser("claude", Souris(f.x, f.y, 0))
         app.fin_glisser(Souris(f.x, f.y, 50))
         noter(not app.range and not app.reglages["range"] and f.l > 100, "un clic sur le petit bout le ressort")
@@ -180,23 +195,76 @@ def tester_reglages():
         app.ranger()
         app.ranger(False)
         noter(app.persos["claude"]["etat"] == "travail", "rangé puis ressorti pendant une réponse : il continue à travailler")
-        cadre = app.cadre_application
-        app.cadre_application = lambda: (100, 100, 900, 700)
-        app.loger()
+        app.menu.page, app.menu.cle = "accueil", "claude"
+        cacher = [ligne for ligne in app.menu.lignes() if "acher" in ligne[1] or "anger" in ligne[1]]
+        noter([ligne[1] for ligne in cacher] == ["Cacher"], "une seule façon de le cacher dans le menu")
+        cacher[0][3]()
         f = app.fenetres["claude"]
-        noter(app.range and app.reglages["loge"] and f.visible and f.x + f.l == 900 and f.h <= 41 and 100 < f.y < 700,
-            "caché dans l'application : un petit bout de %d x %d px" % (f.l, f.h))
-        app.cadre_application = lambda: None
-        app.montrer_loge("claude")
-        noter(not f.visible, "application derrière ou réduite : le petit bout disparaît")
-        app.cadre_application = cadre
+        noter(app.range and f.visible, "Cacher : un petit bout dépasse")
         app.appliquer_evenements([{"montrer": True}])
-        noter(not app.range and not app.loge and not app.reglages["loge"] and f.visible, "le raccourci Compagnon IA le remontre")
+        noter(not app.range and f.visible, "le raccourci Compagnon IA le remontre")
+
+        def suivre(action):
+            """Joue un mouvement et rend le plus grand saut (px), le nombre d'images et la fin."""
+            action()
+            points = [(f.x + f.l / 2, f.y + f.h)]
+            for _ in range(600):
+                encore = app.avancer_cachette("claude", 1 / 60)
+                points.append((f.x + f.l / 2, f.y + f.h))
+                if not encore:
+                    break
+            total = max(1, abs(points[-1][0] - points[0][0]) + abs(points[-1][1] - points[0][1]))
+            saut = max(abs(c - a) + abs(d - b) for (a, b), (c, d) in zip(points, points[1:]))
+            return saut / total, len(points)
+
+        regarde, app.regarde = app.regarde, lambda cle: False
+        app.anime = True
+        app.ranger()
+        saut, images = suivre(lambda: None)
+        noter(saut < 0.15 and 20 < images < 200 and (f.x + f.l, f.y + f.h) == (500, 400), "il glisse jusqu'à sa cachette (%d images)" % images)
+        saut, images = suivre(lambda: setattr(app.abri, "place", (536, 191)))
+        noter(saut < 0.2 and images > 15 and f.y + f.h == 191, "menu du compte : il monte en glissant (%d images)" % images)
+        app.abri.origine = lambda: (300, 0)
+        app.abri.place = (836, 191)
+        app.avancer_cachette("claude", 0.0)
+        noter(f.x + f.l == 836, "fenêtre déplacée : il la suit sans retard")
+        app.abri.origine, app.abri.place = lambda: (0, 0), (500, 400)
+        app.ranger(False)
+        saut, images = suivre(lambda: None)
+        noter(saut < 0.15 and images > 20 and not app.trajets and f.l > 100, "il revient en glissant (%d images)" % images)
+        app.regarde, app.anime = regarde, False
         perso = app.persos["claude"]
-        perso["geste"] = None
-        app.prochain_spontane = 1.0
-        app.spontane(perso, compagnon.time.monotonic())
-        noter(not app.animations("claude") or perso["geste"] is not None, "il bouge de temps en temps pendant le travail")
+        for cle in ("claude", "mistral", "mistral_large"):
+            app.changer_etat(cle, "travail")
+            perso = app.persos[cle]
+            for action, attendus in (("Lecture de notes.txt", ("jeu_Reading", "jeu_LookingAroundEyesOnly")), ("Commande : dir", ("jeu_Terminal", "jeu_Desktop")),
+                    ("Recherche sur le web", ("jeu_Browsing", "jeu_LookingAround"))):
+                perso["geste"] = None
+                app.bulles.liste["essai"] = {"niveau": "running", "texte": action, "depuis": 0.0}
+                app.spontane(cle, perso, compagnon.time.monotonic())
+                noter(not app.animations(cle) or (perso["geste"] or {}).get("nom") in attendus, "%s : l'animation correspond à « %s »" % (cle, action))
+            app.bulles.liste.pop("essai")
+            if cle != "claude":
+                app.changer_etat(cle, "reflexion")
+                noter(perso["etat"] == "reflexion" and not perso["geste"], "%s réfléchit, sans finir son jeu" % cle)
+                noter(len(app.animations(cle)) >= 40, "%s : %d animations dans le menu" % (cle, len(app.animations(cle))))
+                perdues = [nom for nom, planche in app.images[cle].items() if not len(planche) or any(not os.path.isfile(c) for c in planche.chemins)]
+                noter(not perdues, "%s : toutes les images sont là %s" % (cle, perdues or ""))
+                noter(all(nom[4:] in compagnon.JEUX for nom in app.animations(cle)), "%s : tous les noms sont en français" % cle)
+                app.cacher(cle)
+        app.changer_etat("mistral", "attente")
+        perso, survole, app.survole = app.persos["mistral"], app.survole, lambda cle: True
+        perso["geste"], app.caresse = None, False
+        app.caresser("mistral", perso)
+        noter((perso["geste"] or {}).get("nom") == "jeu_Purring", "Mistral ronronne sous la souris")
+        app.finir_geste("mistral")
+        app.caresser("mistral", perso)
+        noter(perso["geste"] is None, "une seule fois par passage")
+        app.survole = survole
+        avant = app.mascotte()
+        app.commencer_geste("mistral", "jeu_Terminal")
+        noter(app.mascotte() == avant, "les bulles ne bougent pas pendant ses animations")
+        app.cacher("mistral")
         app.avancer_normal, app.avancer = app.avancer, lambda: 1 / 0
         app.ticks()
         app.avancer = app.avancer_normal
@@ -233,6 +301,69 @@ def tester_reglages():
         noter(app.maj["texte"] == "À jour" and not app.maj["trouvee"] and "maj" not in app.bulles.liste, "aucune mise à jour : À jour")
         app.changer_etat("claude", "attente")
         place = app.place
+        g, haut, d, bas = app.zone_travail(app.fenetres["claude"].x, app.fenetres["claude"].y)
+
+        def carte():
+            app.bulles.actualiser(compagnon.time.monotonic())
+            f, m = app.bulles.fenetre, __import__("bulles")
+            return f.x + m.MARGE, f.y + m.MARGE, m.LARGEUR, f.h - 2 * m.MARGE
+
+        def separes(a, b):
+            return a[0] + a[2] <= b[0] or b[0] + b[2] <= a[0] or a[1] + a[3] <= b[1] or b[1] + b[3] <= a[1]
+
+        def poser(px, py):
+            x, y, _, _ = app.corps("claude")
+            app.place = (app.place[0] + round(px - x), app.place[1] + round(py - y))
+            app.replacer()
+
+        app.bulles.liste.clear()
+        app.bulles.recevoir({"id": "/chat/essai", "niveau": "running", "titre": "Essai", "texte": "Travaille"})
+        for nom, px, py, cote in (("au milieu", (g + d) // 2, (haut + bas) // 2, "dessous"), ("en bas", (g + d) // 2, bas - 100, "cote"),
+                ("en bas à droite", d - 140, bas - 100, "cote"), ("en bas à gauche", g + 20, bas - 100, "cote"), ("en haut", (g + d) // 2, haut + 20, "dessous")):
+            poser(px, py)
+            c = carte()
+            noter(app.bulles.cote == cote and separes(c, app.mascotte()) and c[0] >= g and c[0] + c[2] <= d and c[1] + c[3] <= bas,
+                "%s : la bulle est %s et ne le cache pas" % (nom, "dessous" if cote == "dessous" else "à côté"))
+            app.mini.ouvrir()
+            app.root.update_idletasks()
+            t = app.mini.top
+            barre = (t.winfo_x(), t.winfo_y(), t.winfo_width(), t.winfo_height())
+            noter(separes(carte(), barre) and separes(barre, app.mascotte()) and separes(carte(), app.mascotte()), "%s : barre de message, bulle et personnage ne se chevauchent pas" % nom)
+            app.mini.fermer()
+        module, mesures = __import__("bulles"), []
+        for taille, libelle in tailles:
+            app.regler("taille", taille)
+            recharger()
+            for ou, px, py in (("milieu", (g + d) // 2, (haut + bas) // 2), ("bas", (g + d) // 2, bas - 160)):
+                poser(px, py)
+                app.bulles.actualiser(compagnon.time.monotonic())
+                f, e = app.bulles.fenetre, module.ECHELLE
+                marge = round(module.MARGE * e)
+                bulle = (f.x + marge, f.y + marge, f.l - 2 * marge, f.h - 2 * marge)
+                app.mini.ouvrir()
+                app.root.update_idletasks()
+                t = app.mini.top
+                barre = (t.winfo_x(), t.winfo_y(), t.winfo_width(), t.winfo_height())
+                noter(abs(bulle[2] - barre[2]) <= 1 and app.mini.barre.winfo_reqheight() <= barre[3] + 1 and separes(bulle, app.mascotte()) and separes(barre, app.mascotte()),
+                    "%s, %s : bulle %d x %d px, barre %d x %d px (contenu %d)" % (libelle, ou, bulle[2], bulle[3], barre[2], barre[3], app.mini.barre.winfo_reqheight()))
+                app.mini.fermer()
+            mesures.append(bulle[2])
+            ouvertes, ouvrir = [], app.ouvrir_application
+            app.ouvrir_application = lambda chat=None: ouvertes.append(chat)
+            app.bulles.clic(SimpleNamespace(x=f.l - marge - 4 - round(16 * e), y=f.h // 2))
+            app.ouvrir_application = ouvrir
+            noter(ouvertes == ["/chat/essai"], "%s : la bulle se clique au bon endroit" % libelle)
+        noter(mesures == sorted(set(mesures)), "la bulle et la barre suivent la taille du personnage : %s px" % mesures)
+        app.regler("taille", 1)
+        recharger()
+        app.bulles.recevoir({"id": "/chat/essai2", "niveau": "running", "titre": "Essai 2", "texte": "Travaille"})
+        carte()
+        p = app.bulles.pastille
+        noter(p.visible and separes((p.x, p.y, p.l, p.h), app.mascotte()), "le compteur n'est plus sur sa tête")
+        app.bulles.liste.clear()
+        app.place = place
+        app.replacer()
+        app.bulles.actualiser(compagnon.time.monotonic())
         for cle in ("openai", "mistral", "mistral_large", "claude"):
             app.cacher("claude")
             app.changer_etat(cle, "attente")
@@ -243,7 +374,7 @@ def tester_reglages():
             app.debut_glisser(cle, Souris(x, y, 0))
             app.glisser(Souris(d - 1, y, 20))
             app.fin_glisser(Souris(d - 1, y, 400))
-            noter(app.range and f.x + f.l == d, "lâché contre le bord : %s s'y range (%d px visibles)" % (cle, f.l))
+            noter(app.range and f.x + f.l == 500 and f.y + f.h == 400 and f.l < 100, "lâché contre le bord : %s se cache (%d x %d px)" % (cle, f.l, f.h))
             app.ranger(False)
             x, _, l, _ = app.corps(cle)
             noter(not app.range and app.vol is None and x >= g and x + l <= d, "%s ressort entier dans l'écran" % cle)
@@ -593,6 +724,40 @@ def etape_3():
             and app.mini.menu_contextuel.winfo_class() == "Toplevel",
             "menu d'actions personnalise",
         )
+        app.mini.fermer_menu()
+        envois, piloter = [], app.piloter
+        app.piloter = lambda *a: envois.append(a)
+        app.mini.dicter("bonjour")
+        app.mini.dicter("bonjour toi", True)
+        app.mini.dicter("ça va", True)
+        noter(app.mini.texte.get() == "bonjour toi ça va" and not envois, "la dictée écrit dans la barre sans envoyer")
+        app.mini.top.focus_force()
+        app.mini.top.event_generate("<Return>")
+        noter(len(envois) == 1 and envois[0][1] == "bonjour toi ça va" and app.mini.top is None, "Entrée envoie, où que soit le curseur dans la barre")
+        app.mini.ouvrir()
+        app.mini.joindre([CHEMIN])
+        app.mini.saisie.focus_force()
+        app.mini.saisie.event_generate("<Return>")
+        noter(len(envois) == 2 and list(envois[1][3]) == [CHEMIN], "Entrée envoie une pièce jointe seule, une seule fois")
+        capture = __import__("capture")
+        copies = capture.fichiers_copies
+        capture.fichiers_copies = lambda: [CHEMIN]
+        app.mini.ouvrir()
+        app.mini.saisie.focus_force()
+        app.mini.top.update()
+        app.mini.saisie.event_generate("<<Paste>>")
+        noter(app.mini.fichiers == [CHEMIN] and app.mini.vide, "un fichier copié puis collé est joint, son chemin n'est pas écrit")
+        app.mini.fermer()
+        capture.fichiers_copies = copies
+        app.piloter = piloter
+        app.appliquer_evenements([{"quota": {"utilise": 65, "minutes": 1316}}])
+        noter(app.quota()[:2] == (0.65, "65 %"), "quota affiché : %s, %s" % app.quota()[1:])
+        for cle in compagnon.NOMS:
+            d = __import__("bulles").Dessin(24, 22)
+            d.poser_image(app.icone(cle), 0, 0, 24, 22)
+            noter(sum(a > 200 for a in d.finir().pixels()[3::4]) > 60, "menu : la vraie icône de " + cle)
+        app.reglages["quota"]["fin"] = time.time() - 1
+        noter(app.quota()[0] is None, "quota périmé : on ne montre plus l'ancien chiffre")
         app.mini.fermer()
     else:
         noter(False, "mini-chat disponible pour tester ses menus")

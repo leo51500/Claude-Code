@@ -138,6 +138,8 @@ verifier(C.action_de(["Exécution de read_file", '{"path": "a"}']) == ("Lit un f
 verifier(C.action_de(["Commande : dir"]) == ("Commande : dir", True), "commande notee")
 
 verifier(C.fichiers_en_cours(["Exécution de edit_file", '{"path": "outils/a.py", "old']) == ["a.py"], "fichier modifie repere")
+verifier(C.quota_de(["Vos limites d'utilisation", "Budget chat quotidien (24 h)", "Réinitialisation dans 21 heures 56 minutes", "65 % utilisé"]) == (65, 1316), "quota lu sur la page Usage")
+verifier(C.quota_de(["Budget chat quotidien (24 h)", "65 % utilisé"]) is None, "quota cité dans une discussion : ignoré")
 verifier(C.fichiers_en_cours(["Exécution de read_file", '{"path": "a.py"}']) == [], "fichier seulement lu : pas compte")
 
 # 10. Fonctions Windows de detection (tres legeres).

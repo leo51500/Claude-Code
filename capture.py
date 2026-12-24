@@ -57,6 +57,24 @@ def capturer(gauche, haut, droite, bas):
     return chemin
 
 
+def fichiers_copies():
+    """Les fichiers copies dans l'Explorateur (Ctrl+C), prets a etre joints."""
+    u, s = ctypes.WinDLL("user32"), ctypes.WinDLL("shell32")
+    u.GetClipboardData.restype = c_void_p
+    s.DragQueryFileW.argtypes = [c_void_p, wintypes.UINT, wintypes.LPWSTR, wintypes.UINT]
+    if not u.IsClipboardFormatAvailable(15) or not u.OpenClipboard(None):
+        return []
+    try:
+        liste, chemins = u.GetClipboardData(15), []
+        for i in range(s.DragQueryFileW(liste, 0xFFFFFFFF, None, 0) if liste else 0):
+            nom = ctypes.create_unicode_buffer(s.DragQueryFileW(liste, i, None, 0) + 1)
+            s.DragQueryFileW(liste, i, nom, len(nom))
+            chemins.append(nom.value)
+        return [chemin for chemin in chemins if os.path.isfile(chemin)]
+    finally:
+        u.CloseClipboard()
+
+
 def image_copiee():
     """L'image du presse-papiers (par exemple apres Windows+Maj+S), ou None."""
     u = ctypes.WinDLL("user32")

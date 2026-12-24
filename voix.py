@@ -2,6 +2,7 @@
 
 Le micro n'est ouvert que pendant le chat vocal, et jamais pendant que la voix parle.
 """
+import ctypes
 import os
 import re
 import subprocess
@@ -12,6 +13,26 @@ DOSSIER = os.path.dirname(os.path.abspath(__file__))
 DELAI_ANNULER = 2.0    # secondes pour annuler avant l'envoi
 SANS_NOUVELLES = 60.0  # reponse introuvable : on se remet a ecouter
 PHRASES_FIN = {"arrête le chat vocal", "arrêter le chat vocal", "fin du chat vocal"}
+
+
+def nom_court(nom):
+    """« Microphone (3- Razer Kiyo) » devient « Razer Kiyo »."""
+    m = re.search(r"\((?:\d+- ?)?([^)]+)", nom)
+    return (m[1] if m else nom).strip()
+
+
+def micros():
+    """Les micros branches, avec le nom que leur donne Windows (31 lettres au plus)."""
+    class Fiche(ctypes.Structure):
+        _fields_ = [("a", ctypes.c_ushort), ("b", ctypes.c_ushort), ("v", ctypes.c_uint), ("nom", ctypes.c_wchar * 32), ("f", ctypes.c_uint), ("c", ctypes.c_ushort), ("r", ctypes.c_ushort)]
+
+    w, noms = ctypes.WinDLL("winmm"), []
+    w.waveInGetDevCapsW.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint]
+    for i in range(w.waveInGetNumDevs()):
+        fiche = Fiche()
+        if not w.waveInGetDevCapsW(i, ctypes.byref(fiche), ctypes.sizeof(fiche)) and fiche.nom not in noms:
+            noms.append(fiche.nom)
+    return noms
 
 
 class Voix:
@@ -31,13 +52,16 @@ class Voix:
     def demarrer(self):
         if self.active:
             return
+        if self is self.app.voix:
+            self.app.dictee.arreter()
         self.micro = self.son = True
         commande = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", os.path.join(DOSSIER, "voix.ps1")]
         try:
-            self.programme = subprocess.Popen(commande + self.options, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            appareil = self.app.reglages.get("micro") or ""
+            self.programme = subprocess.Popen(commande + (["-Appareil", appareil] if appareil else []) + self.options, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, creationflags=0x08000000)
         except OSError:
-            self.app.bulles.informer("Chat vocal impossible", "Windows n'a pas pu le lancer.", 12)
+            self.app.bulles.informer("Micro impossible", "Windows n'a pas pu le lancer.", 12)
             return
         threading.Thread(target=self.lire, args=(self.programme,), daemon=True).start()
         self.passer("demarre", "Démarrage…")
@@ -167,3 +191,38 @@ class Voix:
                 self.ecouter()
             else:
                 self.montrer(self.texte)
+
+
+class Dictee(Voix):
+    """Le micro de la barre de message : ce que l'on dit s'ecrit dedans, sans rien envoyer."""
+
+    def demarrer(self):
+        self.app.voix.arreter()  # un seul micro a la fois
+        super().demarrer()
+
+    def arreter(self):
+        programme, self.programme, self.etat = self.programme, None, None
+        if programme:
+            programme.kill()
+        self.app.mini.montrer_micro(None)
+
+    def montrer(self, texte):
+        self.app.mini.montrer_micro(self.etat)
+
+    def recevoir(self, ligne, programme):
+        if programme is not self.programme or not self.programme:
+            return
+        genre, _, reste = ligne.partition("|")
+        if genre == "pret":
+            self.ordre("ecoute")
+        elif genre == "micro":
+            self.nom = nom_court(reste)
+            self.passer("ecoute", "")
+        elif genre == "hypothese":
+            self.app.mini.dicter(reste)
+        elif genre == "entendu":
+            confiance, _, texte = reste.partition("|")
+            self.app.mini.dicter(texte if float(confiance) >= 0.3 else "", True)
+        elif genre in ("erreur", "arret"):
+            self.arreter()
+            self.app.bulles.informer("Dictée arrêtée", reste or "La reconnaissance vocale s'est arrêtée.", 12)

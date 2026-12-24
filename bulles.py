@@ -8,12 +8,14 @@ import winreg
 from ctypes import byref, c_float, c_int, c_uint, c_void_p
 from tkinter import filedialog
 
-# Mesures, couleurs et durees de l'application Codex.
-LARGEUR = 330
+# Couleurs et durees de l'application Codex, en plus compact.
+LARGEUR = 240
+BARRE = 30     # hauteur de la barre de message
+APERCU = 150   # hauteur de la reponse affichee au-dessus
 RAYON = 32
 MARGE = 20     # place pour l'ombre autour des bulles
 FONDU = 0.18   # secondes
-ONGLET = (26, 88)  # mini-chat range au bord de l'ecran
+ONGLET = (22, 64)  # mini-chat range au bord de l'ecran
 PRIORITES = {"voix": -1, "waiting": 0, "maj": 0.5, "failed": 1, "review": 2, "running": 3, "info": 4}
 LIBELLES = {"voix": "", "maj": "", "waiting": "A besoin de toi", "failed": "Bloqué", "review": "Prêt", "running": "Réfléchit…", "info": ""}
 COULEURS = {"voix": 0xFF6E9BFA, "maj": 0xFF6E9BFA, "waiting": 0xFFE5A50A, "failed": 0xFFE5484D, "review": 0xFF30A46C, "running": 0xFF8E8E8E, "info": 0xFF6E9BFA}
@@ -26,6 +28,24 @@ BOUTONS = {
     "running": [("Arrêter", "arreter")],
     "info": [],
 }
+
+
+ECHELLES = {0: 0.85, 0.6: 0.9, 1: 1.0, 1.5: 1.2}  # taille du personnage : celle des bulles et de la barre (toujours lisibles)
+ECHELLE = POINT = 1.0
+
+
+def regler_echelle(taille, racine):
+    global ECHELLE, POINT
+    ECHELLE, POINT = ECHELLES.get(taille, 1.0), racine.winfo_fpixels("1p")
+
+
+def px(valeur):
+    """Une mesure de l'application, a la taille choisie."""
+    return round(valeur * ECHELLE)
+
+
+def police(nom, points, *style):
+    return (nom, -max(8, round(points * POINT * ECHELLE)), *style)
 
 
 def theme_clair():
@@ -59,12 +79,13 @@ class Dessin:
     g = None
     polices = {}
 
-    def __init__(self, largeur, hauteur):
+    def __init__(self, largeur, hauteur, echelle=1.0):
         if Dessin.g is None:
             Dessin.g = ctypes.WinDLL("gdiplus")
             jeton = c_void_p()
             entree = (ctypes.c_ulonglong * 3)(1, 0, 0)
             self.g.GdiplusStartup(byref(jeton), entree, None)
+        largeur, hauteur = round(largeur * echelle), round(hauteur * echelle)
         self.largeur, self.hauteur = largeur, hauteur
         self.memoire = (ctypes.c_ubyte * (largeur * hauteur * 4))()
         self.image, self.toile = c_void_p(), c_void_p()
@@ -72,6 +93,8 @@ class Dessin:
         self.g.GdipGetImageGraphicsContext(self.image, byref(self.toile))
         self.g.GdipSetSmoothingMode(self.toile, 4)
         self.g.GdipSetTextRenderingHint(self.toile, 4)
+        if echelle != 1:  # on dessine avec les mesures d'origine, Windows agrandit ou reduit
+            self.g.GdipScaleWorldTransform(self.toile, c_float(echelle), c_float(echelle), 0)
 
     def brosse(self, couleur):
         b = c_void_p()
@@ -111,6 +134,15 @@ class Dessin:
         for (x0, y0), (x1, y1) in zip(points, points[1:]):
             self.g.GdipDrawLine(self.toile, p, c_float(x0), c_float(y0), c_float(x1), c_float(y1))
         self.g.GdipDeletePen(p)
+
+    def poser_image(self, image, x, y, l, h):
+        """Pose une image dans ce cadre, sans la deformer, au milieu."""
+        k = min(l / image.largeur, h / image.hauteur)
+        points, source = ctypes.create_string_buffer(image.pixels(), image.largeur * image.hauteur * 4), c_void_p()
+        self.g.GdipCreateBitmapFromScan0(image.largeur, image.hauteur, image.largeur * 4, 0xE200B, points, byref(source))
+        self.g.GdipSetInterpolationMode(self.toile, 7)
+        self.g.GdipDrawImageRect(self.toile, source, c_float(x + (l - image.largeur * k) / 2), c_float(y + (h - image.hauteur * k) / 2), c_float(image.largeur * k), c_float(image.hauteur * k))
+        self.g.GdipDisposeImage(source)
 
     def police(self, taille, gras):
         if (taille, gras) not in self.polices:
@@ -153,6 +185,17 @@ class Dessin:
         return self.donnees
 
 
+def a_cote(mascotte, zone):
+    """Bord gauche d'une bulle posee a cote du personnage, en laissant de la place a ses animations, ou None."""
+    x, _, l, _ = mascotte
+    ecart = max(16, l // 2)
+    if x + l + ecart + px(LARGEUR) + 8 <= zone[2]:
+        return x + l + ecart
+    if x - ecart - px(LARGEUR) - 8 >= zone[0]:
+        return x - ecart - px(LARGEUR)
+    return None
+
+
 class Bulles:
     def __init__(self, app, fabrique):
         self.app = app
@@ -163,6 +206,9 @@ class Bulles:
         self.zones = []
         self.depliees = False
         self.cle = self.cle_pastille = None
+        self.cote = None      # ou est la bulle : "dessous", "cote" ou "dessus"
+        self.coin = None      # son coin, avant glissement
+        self.decalage, self.glissement = (0, 0), 0  # elle glisse quand elle change de cote
         self.fondu = 0      # numero du fondu en cours : un nouveau remplace l'ancien
         self.sort = False   # la bulle est en train de disparaitre
 
@@ -249,10 +295,7 @@ class Bulles:
                 self.fondre(255)
         elif self.fenetre and self.fenetre.visible:
             self.cle = None
-            if not mascotte:
-                self.sort = False
-                self.fenetre.cacher()
-            elif not self.sort:
+            if not self.sort:
                 self.sort = True
                 self.fondre(0)
         nombre = len([n for n in tri if n["niveau"] not in ("info", "voix", "maj")])
@@ -261,14 +304,17 @@ class Bulles:
                 self.pastille = self.fabrique(self.app.root)
                 self.pastille.top.bind("<ButtonRelease-1>", self.clic_pastille)
             niveau = next(n["niveau"] for n in tri if n["niveau"] not in ("info", "voix", "maj"))
-            if self.cle_pastille != (nombre, niveau):
-                self.cle_pastille = (nombre, niveau)
-                d = Dessin(24, 24)
+            if self.cle_pastille != (nombre, niveau, ECHELLE):
+                self.cle_pastille = (nombre, niveau, ECHELLE)
+                d = Dessin(24, 24, ECHELLE)
                 d.rond(0.5, 0.5, 23, 23, 12, COULEURS[niveau], 0x40FFFFFF)
                 d.texte(str(nombre), 0, 0, 24, 24, 0xFFFFFFFF, 12, True, True, True)
                 self.image_pastille = d.finir()
             x, y, l, h = mascotte
-            self.pastille.afficher(self.image_pastille, x + l - 6, y - 14)
+            if montrer and self.coin:  # au bout de la bulle, jamais sur le personnage
+                self.pastille.afficher(self.image_pastille, self.coin[0] + px(MARGE + LARGEUR - 34), self.coin[1] + px(MARGE - 26))
+            else:
+                self.pastille.afficher(self.image_pastille, x + l + 4, y + h - px(24))
         elif self.pastille:
             self.pastille.cacher()
 
@@ -278,22 +324,52 @@ class Bulles:
         survol = None
         if f.visible:
             for ident, x, y, l, h in self.cartes:
-                if x <= souris[0] - f.x < x + l and y <= souris[1] - f.y < y + h:
+                if x <= (souris[0] - f.x) / ECHELLE < x + l and y <= (souris[1] - f.y) / ECHELLE < y + h:
                     survol = ident
         roue = int(maintenant * 4) % 8 if any(n["niveau"] == "running" for n in cartes) else 0
         clair = theme_clair() if self.cle is None else self.cle[0]
         secondes = int(maintenant) if any(n["niveau"] in ("running", "waiting") for n in cartes) else 0
-        cle = (clair, survol, roue, secondes, str([n["fichiers"] for n in cartes]), self.derriere, tuple((n["id"], n["niveau"], n["titre"], n["texte"], str(n["boutons"]), str(n["actions"])) for n in cartes))
+        cle = (clair, survol, roue, secondes, str([n["fichiers"] for n in cartes]), self.derriere, tuple((n["id"], n["niveau"], n["titre"], n["texte"], str(n["boutons"]), str(n["actions"])) for n in cartes), ECHELLE)
         if cle != self.cle:
             self.cle = cle
             self.image = self.dessiner(cartes, survol, roue, clair)
         x, y, l, h = mascotte
-        g, haut, d, bas = self.app.zone_travail(x + l // 2, y + h // 2)
-        px = min(max(x + l // 2 - LARGEUR // 2 - MARGE, g - MARGE + 8), d - LARGEUR - MARGE - 8)
-        py = y - self.image.hauteur + MARGE - 6
-        if py < haut - MARGE:
-            py = y + h - MARGE + 8
-        f.afficher(self.image, px, py)
+        zone = g, haut, d, bas = self.app.zone_travail(x + l // 2, y + h // 2)
+        marge, large = px(MARGE), px(LARGEUR)
+        bx = min(max(x + l // 2 - large // 2 - marge, g - marge + 8), d - large - marge - 8)
+        hauteur = self.image.hauteur - 2 * marge
+        lateral = a_cote(mascotte, zone)
+        if y + h + 12 + max(hauteur, px(130)) <= bas:  # 130 : elle peut s'agrandir sous la souris sans changer de cote
+            cote, py = "dessous", y + h + 12 - marge
+        elif lateral is not None:  # trop bas dans l'ecran : juste a cote de lui
+            cote, bx, py = "cote", lateral - marge, max(haut + 8, min(y + h, bas - 8) - hauteur) - marge
+        else:
+            cote, py = "dessus", y - hauteur - 6 - marge
+        mini = self.app.mini
+        if mini.top and not mini.cote:  # la barre de message est ouverte : la bulle lui laisse sa place
+            t = mini.top
+            mx, my, ml, mh = t.winfo_x(), t.winfo_y(), t.winfo_width(), t.winfo_height()
+            if mx < bx + marge + large and mx + ml > bx + marge and my < py + marge + hauteur + 8 and my + mh + 8 > py + marge:
+                dessous = my + mh + 8
+                py = (dessous if cote == "dessous" and dessous + hauteur <= bas else my - 8 - hauteur) - marge
+        if f.visible and self.cote and cote != self.cote:
+            self.glisser(f.x - bx, f.y - py)
+        self.cote, self.coin = cote, (bx, py)
+        f.afficher(self.image, bx + self.decalage[0], py + self.decalage[1])
+
+    def glisser(self, dx, dy):
+        """Elle change de cote en douceur au lieu de sauter."""
+        self.glissement += 1
+        numero, f = self.glissement, self.fenetre
+
+        def pas(t):
+            if numero == self.glissement:
+                self.decalage = (round(dx * (1 - t)), round(dy * (1 - t)))
+                if f.visible and f.image and self.coin:
+                    f.afficher(f.image, self.coin[0] + self.decalage[0], self.coin[1] + self.decalage[1])
+
+        self.coin = None
+        self.app.adoucir(0.25, pas)
 
     def dessiner(self, cartes, survol, roue, clair):
         fond, bord = (0xE6FFFFFF, 0x24000000) if clair else (0xE6202020, 0x1FFFFFFF)
@@ -302,8 +378,9 @@ class Bulles:
         plans = []
         y = MARGE
         for n in cartes:
-            deux = mesure.largeur_texte(n["texte"]) > LARGEUR - 76
             niveau, vu = n["niveau"], survol == n["id"]
+            # Une seule ligne pendant une reponse ; la suite apparait sous la souris.
+            deux = (vu or niveau not in ("running", "review")) and mesure.largeur_texte(n["texte"], 11) > LARGEUR - 46
             boutons = list(n["boutons"] or BOUTONS[niveau]) if n["boutons"] or vu or niveau == "waiting" or n["question"] else []
             if n["choix"]:
                 boutons[:0] = [(str(i), "choix%d" % i) for i in range(1, n["choix"] + 1)]
@@ -318,47 +395,47 @@ class Bulles:
                 boutons.append(("Sourdine", "sourdine"))
             rangees, large = [], 0
             for nom, action in boutons:
-                l = max(30, int(mesure.largeur_texte(nom, 12, True)) + 18)
-                if not rangees or large + l > LARGEUR - 56:
+                l = max(30, int(mesure.largeur_texte(nom, 11, True)) + 14)
+                if not rangees or large + l > LARGEUR - 42:
                     rangees.append([])
                     large = 0
                 rangees[-1].append((nom, action, l, large))
-                large += l + 6
+                large += l + 5
             details = list(n["actions"]) if vu or niveau == "waiting" else []
             if n["fichiers"] and (vu or niveau == "review"):
                 k = len(n["fichiers"])
                 details.append("%d fichier%s modifié%s : %s" % (k, "s" * (k > 1), "s" * (k > 1), ", ".join(n["fichiers"])))
-            h = 14 + 18 + (36 if deux else 18) + 14 + 17 * len(details) + (4 + 30 * len(rangees) if rangees else 0)
+            h = 6 + 16 + (30 if deux else 15) + 6 + 15 * len(details) + (3 + 25 * len(rangees) if rangees else 0)
             plans.append((n, y, h, deux, rangees, details))
             y += h + 6
         mesure.finir()
-        d = Dessin(LARGEUR + 2 * MARGE, y - 6 + 6 * self.derriere + MARGE)
+        d = Dessin(LARGEUR + 2 * MARGE, y - 6 + 6 * self.derriere + MARGE, ECHELLE)
         self.zones, self.cartes = [], []
         for n, y, h, deux, rangees, details in plans:
             x = MARGE
-            rayon = min(RAYON, h / 2)
+            rayon = min(RAYON, h / 2, 20)
             for i in range(self.derriere, 0, -1):  # les autres bulles, empilees derriere
                 d.rond(x + 12 * i, y + 6 * i, LARGEUR - 24 * i, h, rayon, fond, bord)
             for i in range(16, 0, -2):  # ombre : 0 3px 16px
                 d.rond(x - i, y - i + 3, LARGEUR + 2 * i, h + 2 * i, rayon + i, 0x04000000 if clair else 0x07000000)
             d.rond(x + 0.5, y + 0.5, LARGEUR - 1, h - 1, rayon, fond, bord)
-            self.icone(d, n["niveau"], x + 20, y + 16, roue)
+            self.icone(d, n["niveau"], x + 11, y + 8, roue)
             temps = duree_lisible(int(time.monotonic() - n["depuis"])) if n["niveau"] in ("running", "waiting") else ""
-            large = int(d.largeur_texte(temps, 11)) + 8 if temps else 0
-            d.texte(n["titre"], x + 44, y + 13, LARGEUR - 72 - large, 19, encre, 13, True)
+            large = int(d.largeur_texte(temps, 10)) + 6 if temps else 0
+            d.texte(n["titre"], x + 30, y + 6, LARGEUR - 44 - large, 17, encre, 12, True)
             if temps:
-                d.texte(temps, x + LARGEUR - 24 - large, y + 14, large + 4, 17, doux, 11)
-            d.texte(n["texte"], x + 44, y + 31, LARGEUR - 72, 37 if deux else 19, doux, 13, False, not deux)
+                d.texte(temps, x + LARGEUR - 14 - large, y + 7, large + 4, 15, doux, 10)
+            d.texte(n["texte"], x + 30, y + 21, LARGEUR - 44, 32 if deux else 17, doux, 11, False, not deux)
             for i, detail in enumerate(details):
-                d.texte("›  " + detail, x + 44, y + 33 + (36 if deux else 18) + 17 * i, LARGEUR - 72, 17, doux, 11)
+                d.texte("›  " + detail, x + 30, y + 23 + (30 if deux else 15) + 15 * i, LARGEUR - 44, 16, doux, 10)
             for r, rangee in enumerate(rangees):
-                by = y + h - 38 - 30 * (len(rangees) - 1 - r)
+                by = y + h - 28 - 25 * (len(rangees) - 1 - r)
                 for nom, action, l, decalage in rangee:
-                    bx = x + 44 + decalage
+                    bx = x + 30 + decalage
                     principal = action in ("autoriser", "oui", "plan", "maj_oui") or action == "repondre" and not n["question"]
-                    d.rond(bx, by, l, 26, 13, encre if principal else (0x18000000 if clair else 0x24FFFFFF))
-                    d.texte(nom, bx, by, l, 26, (0xFFFFFFFF if clair else 0xFF0D0D0D) if principal else encre, 12, True, True, True)
-                    self.zones.append((bx, by, l, 26, action, n))
+                    d.rond(bx, by, l, 22, 11, encre if principal else (0x18000000 if clair else 0x24FFFFFF))
+                    d.texte(nom, bx, by, l, 22, (0xFFFFFFFF if clair else 0xFF0D0D0D) if principal else encre, 11, True, True, True)
+                    self.zones.append((bx, by, l, 22, action, n))
             if survol == n["id"]:
                 d.rond(x - 5, y - 5, 20, 20, 10, 0xFFFFFFFF if clair else 0xFF3A3A3A, bord)
                 d.traits([(x + 1.5, y + 1.5), (x + 8.5, y + 8.5)], encre)
@@ -386,7 +463,7 @@ class Bulles:
 
     def clic(self, e):
         for x, y, l, h, action, n in self.zones:
-            if x <= e.x < x + l and y <= e.y < y + h:
+            if x <= e.x / ECHELLE < x + l and y <= e.y / ECHELLE < y + h:
                 if n["niveau"] == "voix":
                     if action != "ouvrir":
                         self.app.voix.action("voix_arreter" if action == "fermer" else action)
@@ -462,33 +539,40 @@ class MiniChat:
         t.attributes("-topmost", True)
         x, y, l, h = mascotte
         g, haut, d, bas = self.app.zone_travail(x + l // 2, y + h // 2)
-        self.x = min(max(x + l // 2 - LARGEUR // 2, g + 16), d - LARGEUR - 16)
-        self.au_dessus = y + h + 48 >= bas
-        self.y = y - 48 if self.au_dessus else y + h + 8
+        self.x = min(max(x + l // 2 - px(LARGEUR) // 2, g + 16), d - px(LARGEUR) - 16)
+        self.au_dessus = y + h + px(BARRE) + 8 >= bas
+        self.y = y - px(BARRE) - 8 if self.au_dessus else y + h + 8
+        lateral = a_cote(mascotte, (g, haut, d, bas))
+        if self.au_dessus and lateral is not None:  # pas de place dessous : a cote, sans cacher sa tete
+            self.x, self.y = lateral, min(y + h, bas - 8) - px(BARRE)
         self.barre = tk.Frame(t, bg=fond)
         self.barre.pack(fill="both", expand=True)
-        self.jointes = tk.Label(self.barre, bg=fond, fg=doux, font=("Segoe UI", 8), anchor="w", cursor="hand2")
+        self.jointes = tk.Label(self.barre, bg=fond, fg=doux, font=police("Segoe UI", 8), anchor="w", cursor="hand2")
         self.jointes.bind("<Button-1>", lambda e: self.joindre([], True))
         ligne = tk.Frame(self.barre, bg=fond)
         ligne.pack(side="bottom", fill="x")
-        poignee = tk.Label(ligne, text="⠿", bg=fond, fg=doux, font=("Segoe UI Symbol", 10), cursor="fleur")
-        poignee.pack(side="left", padx=(12, 0))
+        poignee = tk.Label(ligne, text="⠿", bg=fond, fg=doux, pady=0, font=police("Segoe UI Symbol", 8), cursor="fleur")
+        poignee.pack(side="left", padx=(px(8), px(0)))
         poignee.bind("<ButtonPress-1>", self.prendre)
         poignee.bind("<B1-Motion>", self.bouger)
         poignee.bind("<ButtonRelease-1>", self.lacher)
-        plus = tk.Label(ligne, text="+", bg=fond, fg=doux, font=("Segoe UI", 15), cursor="hand2")
-        plus.pack(side="left", padx=(4, 4))
+        plus = tk.Label(ligne, text="+", bg=fond, fg=doux, pady=0, font=police("Segoe UI", 12), cursor="hand2")
+        plus.pack(side="left", padx=(px(2), px(2)))
         plus.bind("<Button-1>", self.menu_plus)
-        self.envoi = tk.Label(ligne, text="➤", bg=fond, fg=self.accent, font=("Segoe UI Symbol", 13), cursor="hand2")
-        self.envoi.pack(side="right", padx=(4, 14))
+        self.envoi = tk.Label(ligne, text="➤", bg=fond, fg=self.accent, pady=0, font=police("Segoe UI Symbol", 10), cursor="hand2")
+        self.envoi.pack(side="right", padx=(px(2), px(9)))
         self.envoi.bind("<Button-1>", self.envoyer)
-        recentes = tk.Label(ligne, text="↺", bg=fond, fg=doux, font=("Segoe UI Symbol", 13), cursor="hand2")
-        recentes.pack(side="right", padx=4)
+        self.micro = tk.Label(ligne, text="\ue720", bg=fond, fg=doux, pady=0, font=police("Segoe MDL2 Assets", 9), cursor="hand2")
+        self.micro.pack(side="right", padx=px(2))
+        self.micro.bind("<Button-1>", self.clic_micro)
+        self.base = self.affiche = ""  # texte garde, et texte ecrit par la dictee
+        recentes = tk.Label(ligne, text="↺", bg=fond, fg=doux, pady=0, font=police("Segoe UI Symbol", 10), cursor="hand2")
+        recentes.pack(side="right", padx=px(2))
         recentes.bind("<Button-1>", self.historique)
         self.texte = tk.StringVar(t)
         self.vide = True
-        self.saisie = tk.Entry(ligne, textvariable=self.texte, bg=fond, fg=doux, insertbackground=self.encre, relief="flat", bd=0, font=("Segoe UI", 10))
-        self.saisie.pack(side="left", fill="both", expand=True, pady=6, ipady=3)
+        self.saisie = tk.Entry(ligne, textvariable=self.texte, bg=fond, fg=doux, insertbackground=self.encre, relief="flat", bd=0, font=police("Segoe UI", 9))
+        self.saisie.pack(side="left", fill="both", expand=True, pady=px(3), ipady=px(1))
         self.texte.set(invite)
         self.saisie.icursor(0)
         self.saisie.bind("<Key>", self.touche)
@@ -496,17 +580,36 @@ class MiniChat:
         self.saisie.bind("<Button-1>", lambda e: self.effacer_invite())
         self.saisie.bind("<Return>", self.envoyer)
         self.saisie.bind("<Escape>", lambda e: self.fermer())
-        self.onglet = tk.Label(t, bg=fond, fg=self.encre, font=("Segoe UI", 14), cursor="hand2")
+        self.onglet = tk.Label(t, bg=fond, fg=self.encre, font=police("Segoe UI", 14), cursor="hand2")
         self.onglet.bind("<Button-1>", lambda e: self.deplier())
         self.onglet.bind("<Button-3>", lambda e: self.fermer())
+        t.bind("<Return>", self.envoyer)  # Entree marche ou que soit le curseur dans la barre
+        t.bind("<ButtonRelease-1>", lambda e: t.after_idle(self.reprendre, t))
         t.bind("<FocusOut>", lambda e: t.after(150, self.verifier))
         self.placer()
+        self.apparaitre(t)
         self.focus()
         if chat is None:  # une reponse pas encore lue : on la montre et on y repond
             prete = next((n for n in self.app.bulles.liste.values() if n["niveau"] == "review"), None)
             if prete:
                 self.chat = prete["id"]
                 self.montrer_apercu(prete["titre"], prete["complet"])
+
+    def apparaitre(self, fenetre, duree=0.16):
+        def pas(t):
+            if fenetre.winfo_exists():
+                fenetre.attributes("-alpha", t)
+
+        if self.app.anime:
+            fenetre.attributes("-alpha", 0.0)
+            self.app.adoucir(duree, pas)
+
+    def disparaitre(self, fenetre):
+        def pas(t):
+            if fenetre.winfo_exists():
+                fenetre.attributes("-alpha", 1 - t)
+
+        self.app.adoucir(0.12, pas, lambda: fenetre.winfo_exists() and fenetre.destroy())
 
     def montrer_apercu(self, titre, texte):
         if not self.top or self.cote:
@@ -517,12 +620,12 @@ class MiniChat:
         self.apercu = cadre = tk.Frame(self.barre, bg=fond)
         cadre.pack(side="top", fill="both", expand=True)
         tete = tk.Frame(cadre, bg=fond)
-        tete.pack(fill="x", padx=16, pady=(10, 4))
-        croix = tk.Label(tete, text="×", bg=fond, fg=self.doux, font=("Segoe UI", 12), cursor="hand2")
+        tete.pack(fill="x", padx=px(11), pady=(px(6), px(2)))
+        croix = tk.Label(tete, text="×", bg=fond, fg=self.doux, font=police("Segoe UI", 12), cursor="hand2")
         croix.pack(side="right")
         croix.bind("<Button-1>", lambda e: self.cacher_apercu())
-        tk.Label(tete, text=titre[:36], bg=fond, fg=self.encre, font=("Segoe UI", 10, "bold"), anchor="w").pack(side="left", fill="x")
-        zone = self.zone_texte = tk.Text(cadre, height=1, wrap="word", bg=fond, fg=self.encre, relief="flat", bd=0, padx=16, font=("Segoe UI", 9), cursor="arrow")
+        tk.Label(tete, text=titre[:30], bg=fond, fg=self.encre, font=police("Segoe UI", 9, "bold"), anchor="w").pack(side="left", fill="x")
+        zone = self.zone_texte = tk.Text(cadre, height=1, wrap="word", bg=fond, fg=self.encre, relief="flat", bd=0, padx=px(11), font=police("Segoe UI", 8.5), cursor="arrow")
         zone.insert("1.0", re.sub(r" (?=(•|[1-9][.)]) )", "\n", texte))
         zone.configure(state="disabled")
         zone.pack(fill="both", expand=True)
@@ -566,18 +669,18 @@ class MiniChat:
         self.menu_contextuel = popup
         self.occupe = True
 
-        cadre = tk.Frame(popup, bg=self.bord, padx=1, pady=1)
+        cadre = tk.Frame(popup, bg=self.bord, padx=px(1), pady=px(1))
         cadre.pack(fill="both", expand=True)
         contenu = tk.Frame(cadre, bg=self.fond)
         contenu.pack(fill="both", expand=True)
         tk.Label(
             contenu, text=titre, bg=self.fond, fg=self.doux,
-            font=("Segoe UI", 9, "bold"), anchor="w",
-        ).pack(fill="x", padx=12, pady=(9, 5))
-        tk.Frame(contenu, bg=self.bord, height=1).pack(fill="x", padx=8)
+            font=police("Segoe UI", 9, "bold"), anchor="w",
+        ).pack(fill="x", padx=px(12), pady=(px(9), px(5)))
+        tk.Frame(contenu, bg=self.bord, height=1).pack(fill="x", padx=px(8))
 
         largeur_texte = max((len(texte) for texte, _ in actions), default=24)
-        largeur = max(220, min(360, largeur_texte * 7 + 38))
+        largeur = px(max(180, min(290, largeur_texte * 6 + 32)))
 
         def executer(action):
             self.fermer_menu()
@@ -590,10 +693,10 @@ class MiniChat:
                 contenu, text=texte, anchor="w", width=max(24, min(48, largeur_texte + 3)),
                 bg=self.fond, fg=self.encre, activebackground=self.survol,
                 activeforeground=self.encre, relief="flat", bd=0,
-                highlightthickness=0, padx=10, pady=7, font=("Segoe UI", 9),
+                highlightthickness=0, padx=px(8), pady=px(3), font=police("Segoe UI", 9),
                 command=lambda a=action: executer(a),
             )
-            bouton.pack(fill="x", padx=5, pady=1)
+            bouton.pack(fill="x", padx=px(5), pady=px(1))
             bouton.bind("<Enter>", lambda e, b=bouton: b.configure(bg=self.survol))
             bouton.bind("<Leave>", lambda e, b=bouton: b.configure(bg=self.fond))
 
@@ -614,6 +717,7 @@ class MiniChat:
         x = min(max(x, gauche + 8), droite - largeur - 8)
         y = min(max(y, haut + 8), bas - hauteur - 8)
         popup.geometry("%dx%d+%d+%d" % (largeur, hauteur, x, y))
+        self.apparaitre(popup, 0.12)
         popup.focus_force()
 
     def verifier_menu(self, popup):
@@ -628,7 +732,7 @@ class MiniChat:
         self.menu_contextuel = None
         self.occupe = False
         if popup and popup.winfo_exists():
-            popup.destroy()
+            self.disparaitre(popup)
         if restaurer_focus and self.top:
             self.focus()
 
@@ -648,21 +752,75 @@ class MiniChat:
     def focus(self):
         self.top.focus_force()
         self.saisie.focus_set()
+        if self.app.anime:
+            self.top.after(60, self.prendre_clavier, self.top)
+
+    def reprendre(self, fenetre):
+        """Apres un clic dans la barre, le clavier revient a la zone de texte."""
+        if self.top is fenetre and not self.occupe and not self.cote:
+            self.saisie.focus_set()
+
+    def prendre_clavier(self, fenetre):
+        """Windows refuse parfois de donner le clavier a la barre : on insiste une fois."""
+        if self.top is not fenetre or self.occupe or self.cote:
+            return
+        u, k = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
+        u.GetForegroundWindow.restype = u.GetParent.restype = c_void_p
+        u.GetParent.argtypes = u.SetForegroundWindow.argtypes = [c_void_p]
+        u.GetWindowThreadProcessId.argtypes = [c_void_p, c_void_p]
+        barre, devant = u.GetParent(fenetre.winfo_id()), u.GetForegroundWindow()
+        if not devant or devant == barre:
+            return
+        ici, autre = k.GetCurrentThreadId(), u.GetWindowThreadProcessId(devant, None)
+        lie = ici != autre and u.AttachThreadInput(ici, autre, 1)
+        u.SetForegroundWindow(barre)
+        if lie:
+            u.AttachThreadInput(ici, autre, 0)
+        fenetre.focus_force()
+        self.saisie.focus_set()
+
+    def clic_micro(self, _=None):
+        if self.app.dictee.active:
+            self.app.dictee.arreter()
+        else:
+            self.app.dictee.demarrer()
+
+    def montrer_micro(self, etat):
+        """En couleur quand il ecoute ; l'invite dit ou il en est."""
+        if not self.top:
+            return
+        self.micro.configure(fg=self.accent if etat else self.doux)
+        if self.vide:
+            self.texte.set({"demarre": "Le micro démarre…", "ecoute": "Parle… (%s)" % getattr(self.app.dictee, "nom", "micro")}.get(etat, "Envoyer un message…"))
+
+    def dicter(self, texte, fini=False):
+        """Ecrit ce qui vient d'etre entendu, a la suite de ce qui est deja ecrit."""
+        if not self.top or self.vide and not texte:
+            return
+        self.effacer_invite()
+        if self.texte.get() != self.affiche:
+            self.base = self.texte.get().strip()  # il a corrige a la main
+        self.affiche = (self.base + " " + texte).strip()
+        self.texte.set(self.affiche)
+        self.saisie.icursor("end")
+        self.saisie.xview_moveto(1)
+        if fini:
+            self.base = self.affiche
 
     def placer(self):
         """Taille, position et coins arrondis (rayon 20, comme dans Codex ; 12 pour l'onglet)."""
-        l, h = ONGLET if self.cote else (LARGEUR, 40 + (18 if self.fichiers else 0) + (200 if self.apercu else 0))
+        l, h = (px(v) for v in (ONGLET if self.cote else (LARGEUR, BARRE + (18 if self.fichiers else 0) + (APERCU if self.apercu else 0))))
         y = self.y
         if not self.cote:
             _, haut, _, bas = self.app.zone_travail(self.x + 20, self.y)
-            y = max(haut + 8, min(y - (h - 40 if self.au_dessus else 0), bas - h - 8))
+            y = max(haut + 8, min(y - (h - px(BARRE) if self.au_dessus else 0), bas - h - 8))
         self.top.geometry("%dx%d+%d+%d" % (l, h, self.x, y))
         self.top.update_idletasks()
         u, g = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
         u.GetParent.restype = g.CreateRoundRectRgn.restype = c_void_p
         u.GetParent.argtypes = [c_void_p]
         u.SetWindowRgn.argtypes = [c_void_p, c_void_p, c_int]
-        rond = 24 if self.cote else 40
+        rond = px(20 if self.cote else BARRE)
         gauche, droite = (-rond if self.cote == "gauche" else 0), (l + rond if self.cote == "droite" else l)
         u.SetWindowRgn(u.GetParent(self.top.winfo_id()), g.CreateRoundRectRgn(gauche, 0, droite + 1, h + 1, rond, rond), 1)
 
@@ -676,36 +834,39 @@ class MiniChat:
 
     def lacher(self, e):
         g, haut, d, bas = self.app.zone_travail(e.x_root, e.y_root)
-        self.y = min(max(self.y, haut + 16), bas - ONGLET[1] - 16)
-        if self.x < g + 8 or self.x + LARGEUR > d - 8:
+        self.y = min(max(self.y, haut + 16), bas - px(ONGLET[1]) - 16)
+        if self.x < g + 8 or self.x + px(LARGEUR) > d - 8:
             self.ranger("gauche" if self.x < g + 8 else "droite", g, d)
         else:
             self.placer()
 
     def ranger(self, cote, g, d):
+        self.app.dictee.arreter()
         self.cacher_apercu()
         self.cote = cote
         self.bords = (g, d)
-        self.x = g if cote == "gauche" else d - ONGLET[0]
+        self.x = g if cote == "gauche" else d - px(ONGLET[0])
         self.barre.pack_forget()
         self.onglet.configure(text="›" if cote == "gauche" else "‹")
         self.onglet.pack(fill="both", expand=True)
         self.placer()
+        self.apparaitre(self.top)
 
     def deplier(self):
         g, d = self.bords
-        self.x = g + 16 if self.cote == "gauche" else d - LARGEUR - 16
+        self.x = g + 16 if self.cote == "gauche" else d - px(LARGEUR) - 16
         self.cote = None
         self.onglet.pack_forget()
         self.barre.pack(fill="both", expand=True)
         self.placer()
+        self.apparaitre(self.top)
         self.focus()
 
     def menu_plus(self, e):
         actions = [
             ("Joindre des fichiers…", self.choisir_fichiers),
             ("Capturer l'écran", self.capturer),
-            ("Joindre l'image copiée", lambda: self.coller(None, True)),
+            ("Joindre ce qui est copié", lambda: self.coller(None, True)),
             ("Nouvelle discussion", lambda: (self.fermer(), self.app.piloter("nouveau"))),
         ]
         self.menu_personnalise("Actions", actions, (e.x_root, e.y_root))
@@ -732,12 +893,15 @@ class MiniChat:
 
     def coller(self, _=None, prevenir=False):
         import capture
-        chemin = capture.image_copiee()
-        if chemin:
-            self.joindre([chemin])
+        chemins = capture.fichiers_copies()
+        if not chemins:
+            image = capture.image_copiee()
+            chemins = [image] if image else []
+        if chemins:
+            self.joindre(chemins)
             return "break"
         if prevenir:
-            self.app.bulles.informer("Aucune image copiée", "Fais Windows+Maj+S, puis réessaie.")
+            self.app.bulles.informer("Rien à joindre", "Copie une image ou un fichier, puis réessaie.")
         else:
             self.effacer_invite()
 
@@ -746,7 +910,7 @@ class MiniChat:
         if self.fichiers:
             noms = ", ".join(os.path.basename(c) for c in self.fichiers)
             self.jointes.configure(text="×  " + (noms if len(noms) < 48 else noms[:47] + "…"))
-            self.jointes.pack(side="top", fill="x", padx=16)
+            self.jointes.pack(side="top", fill="x", padx=px(16))
             self.envoi.configure(fg=self.accent)
         else:
             self.jointes.pack_forget()
@@ -765,7 +929,7 @@ class MiniChat:
             self.effacer_invite()
 
     def verifier(self):
-        if self.top and not self.occupe and not self.cote and not self.fichiers and not self.apercu and self.top.focus_displayof() is None and (self.vide or not self.texte.get().strip()):
+        if self.top and not self.occupe and not self.cote and not self.app.dictee.active and not self.fichiers and not self.apercu and self.top.focus_displayof() is None and (self.vide or not self.texte.get().strip()):
             self.fermer()
 
     def envoyer(self, _=None):
@@ -777,10 +941,12 @@ class MiniChat:
         return "break"
 
     def fermer(self):
+        if self.app.dictee.active:
+            self.app.dictee.arreter()  # jamais de micro ouvert sans la barre
         self.cote = None
         self.fichiers = []
         self.apercu = None
         self.fermer_menu()
         if self.top:
-            self.top.destroy()
-            self.top = None
+            ancienne, self.top = self.top, None
+            self.disparaitre(ancienne)

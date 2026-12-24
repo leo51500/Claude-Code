@@ -14,8 +14,11 @@ Les personnages peuvent rester cachés quand l'application est fermée.
 Les points et les mouvements du chat de Mistral viennent de
 [Mistral Vibe](https://github.com/mistralai/mistral-vibe) (licence Apache 2.0,
 copie dans `outils/mistral_LICENSE.txt`). Modifications : mise en couleurs,
-agrandissement, et animations de saut, de marche et d'erreur ajoutées. Projet
-non affilié à Mistral AI.
+agrandissement, et animations ajoutées. Seul le tour d'animation au repos est
+d'origine : les autres (pelote, ordinateur, sieste…) sont dessinées pour ce projet,
+dans `outils/animations_mistral.py`. Plusieurs idées de scènes viennent de
+[Mistral T3](https://github.com/heylyfe/mistral-t3), de heylyfe (licence MIT) ;
+ses dessins ne sont pas repris. Projet non affilié à Mistral AI.
 
 ## Installer en une commande
 
@@ -58,7 +61,6 @@ mise à jour, il faut publier un nouveau tag `v*`. Les installations la
 téléchargent ensuite au démarrage et l'appliquent après la fermeture du
 compagnon.
 
-Pour cacher le compagnon : clic droit → **Cacher dans l'application**. Un petit
-bout reste sur le bord droit de France Student IA : clique dessus pour le
-remontrer, ou clic droit dessus → **Arrêter complètement**. Pour le guide complet, les réglages et le dépannage, consulte
+Pour cacher le compagnon : clic droit → **Cacher** (ou **Ctrl+Alt+C**). Sa tête
+dépasse de la barre de ton compte, en bas à gauche de France Student IA : clique dessus pour le remontrer. Pour le guide complet, les réglages et le dépannage, consulte
 [LISEZMOI.md](LISEZMOI.md).

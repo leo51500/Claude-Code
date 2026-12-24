@@ -76,14 +76,13 @@ ni les fichiers temporaires du poste de développement.
 3. Ouvre **France Student IA** : le personnage du modèle choisi apparaît en
    bas de l'écran. Il reste caché tant que l'application est fermée.
 
-Pour le cacher : clic droit → **Cacher dans l'application**. Un tout petit bout
-reste sur le bord droit de la fenêtre de France Student IA. Pour le remontrer :
+Pour le cacher : clic droit → **Cacher**. Sa tête dépasse de la barre de ton
+compte, en bas à gauche de France Student IA.
+Pour le remontrer :
 clique dessus, fais **Ctrl+Alt+C**, ou ouvre **Compagnon IA** dans le menu
 Démarrer.
 
-Pour l'arrêter : clic droit sur ce petit bout → **Arrêter complètement**, ou
-double-clique sur
-**`arreter.bat`**.
+Pour l'arrêter jusqu'au prochain démarrage : double-clique sur **`arreter.bat`**.
 
 Rien ne s'ouvre ? Python n'est peut-être pas installé, ou la case
 « Add Python to PATH » n'a pas été cochée lors de l'installation.
@@ -105,12 +104,13 @@ Réinstalle Python depuis <https://www.python.org/downloads/> en cochant cette c
 
 ---
 
-### Le ranger au bord, et le ressortir
+### Le cacher, et le remontrer
 
-- **Ranger** : lâche-le contre le bord gauche ou droit de l'écran, fais
-  **Ctrl+Alt+C**, ou clic droit puis **Ranger au bord**. Un petit bout dépasse.
-- **Ressortir** : clique sur le petit bout, ou refais **Ctrl+Alt+C**.
-- Rangé, il n'affiche plus de bulles et ne lit plus les discussions. Il reste
+- **Cacher** : lâche-le contre le bord gauche ou droit de l'écran, fais
+  **Ctrl+Alt+C**, ou clic droit puis **Cacher**. Sa tête dépasse de la
+  barre de ton compte ; si tu ouvres son menu, il passe au-dessus.
+- **Montrer** : clique sur le petit bout, ou refais **Ctrl+Alt+C**.
+- Caché, il n'affiche plus de bulles et ne lit plus les discussions. Il reste
   rangé au prochain démarrage.
 
 ---
@@ -198,7 +198,8 @@ ton usage personnel, ne les publie pas avec le projet.
 
 - Les recopier (après une mise à jour, par exemple) :
   `python outils/importer_officiel.py` (il faut Pillow).
-- Changer la taille : clic droit sur le personnage, puis **Taille**. Les images
+- Changer la taille : clic droit sur le personnage, puis **Taille**. Les bulles et la
+  barre de message suivent. Les images
   sont redimensionnées à l'affichage, sans dépendre de Pillow ou d'une autre
   application installée.
 - Revenir aux dessins du dossier `images/` : renomme `images_officielles/`,

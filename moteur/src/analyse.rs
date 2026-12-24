@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 pub const BOUTON: i32 = 50000;
+pub const FENETRE: i32 = 50032;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Nom {
@@ -62,6 +63,26 @@ motif!(chemin_json, r#""path"\s*:\s*"([^"]+)""#);
 motif!(ecriture, r"^(?:[ÉE]criture|Modification|Cr[ée]ation)(?: de| du fichier| dans)?\s*:?\s+(\S+)");
 motif!(actions_pc, r"^\d+ actions? sur ton ordinateur$");
 motif!(modele_o, r"^o\d");
+motif!(limites, r"^Vos limites d.utilisation$");
+motif!(part_utilisee, r"(\d+)(?:[.,]\d+)?\s*%\s*utilis");
+motif!(
+    delai_quota,
+    r"Réinitialisation dans\s+(?:(\d+)\s*j\w*)?\s*(?:(\d+)\s*h\w*)?\s*(?:et\s*)?(?:(\d+)\s*min)?"
+);
+
+/// La page « Usage » affichee : (pourcentage utilise, minutes avant la remise a zero).
+pub fn quota_de(noms: &[Nom]) -> Option<(u32, u32)> {
+    noms.iter().find(|n| limites().is_match(&n.texte))?;
+    let debut = noms.iter().position(|n| n.texte.starts_with("Budget chat quotidien") && court(&n.texte, 45))?;
+    let suite: Vec<&str> = noms[debut..].iter().take(14).map(|n| n.texte.as_str()).collect();
+    let texte = suite.join(" ");
+    let part = part_utilisee().captures(&texte)?[1].parse().ok()?;
+    let delai = delai_quota().captures(&texte);
+    let nombre = |i: usize| -> u32 {
+        delai.as_ref().and_then(|c| c.get(i)).and_then(|m| m.as_str().parse().ok()).unwrap_or(0)
+    };
+    Some((part, nombre(1) * 1440 + nombre(2) * 60 + nombre(3)))
+}
 
 pub fn est_arret(texte: &str) -> bool {
     debut_arret().find(texte).is_some_and(|m| !pas_arret().is_match(&texte[m.end()..]))
