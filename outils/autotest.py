@@ -750,25 +750,46 @@ def etape_3():
         app.mini.fermer()
         capture.fichiers_copies = copies
         app.piloter = piloter
+        app.reglages["quota_connecte"] = False
         app.appliquer_evenements([{"quota": {"utilise": 65, "minutes": 1316}}])
+        noter(app.quota() == (None, "", ""), "quota : pas connecté, ni cercle ni chiffre")
+        app.reglages["quota_connecte"] = True
         noter(app.quota()[:2] == (0.65, "65 %"), "quota affiché : %s, %s" % app.quota()[1:])
-        lectures, libre, lire = [], app.application_libre, app.lire_quota
-        app.lire_quota = lambda seul=False: lectures.append(seul)
-        app.mini.fermer()
-        app.changer_etat("claude", "attente")
-        for change, dispo, etat, attendu in ((True, False, "attente", 0), (True, True, "travail", 0), (False, True, "attente", 0), (True, True, "attente", 1)):
-            lectures.clear()
-            app.persos["claude"]["etat"] = etat
-            for autre in ("openai", "mistral", "mistral_large"):
-                app.persos[autre]["visible"] = False
-            app.quota_change, app.prochain_quota, app.application_libre = change, 0.0, lambda dispo=dispo: dispo
-            app.surveiller_quota(time.monotonic())
-            noter(len(lectures) == attendu, "quota automatique : change=%s, application libre=%s, %s : %d lecture" % (change, dispo, etat, attendu))
-        app.lire_quota, app.application_libre, app.prochain_quota = lire, libre, time.monotonic() + 9999
+        demandes, demander = [], app.demander
+        app.demander = lambda options, retour, *reste: demandes.append(options)
+        titres = lambda: [ligne[1] for ligne in app.menu.lignes()]
+        app.menu.page, app.menu.cle, app.reglages["quota_connecte"] = "accueil", "claude", False
+        app.actualiser_quota()
+        noter("Connecte-toi pour voir ton quota" in titres() and not demandes, "quota : pas connecté, le menu propose de se connecter et ne lit rien")
+        app.connecter_quota()
+        app.quota_recu({"utilise": 65, "minutes": 1316})
+        noter(demandes == [["connecter"]] and app.reglages["quota_connecte"] and "Connecte-toi pour voir ton quota" not in titres(), "quota : connecté, la ligne disparaît")
+        app.quota_lu = -60.0
+        app.actualiser_quota()
+        app.actualiser_quota()
+        noter(demandes[1:] == [["lire"]] and app.quota()[1] == "65 %" and "mise" not in app.quota()[2], "quota : le clic droit le relit une fois, l'ancien chiffre reste affiché")
+        app.quota_recu({"connexion": True})
+        app.quota_recu({"erreur": "essai", "connecte": True})
+        noter(app.reglages["quota_connecte"], "quota : une lecture ratée ne fait pas perdre la connexion")
+        app.quota_recu({"connexion": True})
+        noter("Connecte-toi pour voir ton quota" in titres(), "quota : connexion expirée, le menu propose de se reconnecter")
+        app.quota_recu({"utilise": 65, "minutes": 1316})
+        demandes.clear()
+        app.quota_a_lire = None
+        app.appliquer_evenements([{"bulle": {"id": "/chat/q", "niveau": "review", "titre": "Essai", "texte": "Fini"}}])
+        app.surveiller_quota(time.monotonic())
+        trop_tot = list(demandes)
+        app.surveiller_quota(time.monotonic() + 3)
+        app.surveiller_quota(time.monotonic() + 4)
+        noter(not trop_tot and demandes == [["lire"]], "quota : relu une fois en arrière-plan après une réponse")
+        app.quota_recu({"utilise": 65, "minutes": 1316})
+        app.demander = demander
+
         for cle in compagnon.NOMS:
             d = __import__("bulles").Dessin(24, 22)
             d.poser_image(app.icone(cle), 0, 0, 24, 22)
             noter(sum(a > 200 for a in d.finir().pixels()[3::4]) > 60, "menu : la vraie icône de " + cle)
+        app.quota_recu({"utilise": 65, "minutes": 1316})
         app.reglages["quota"]["fin"] = time.time() - 1
         noter(app.quota()[0] is None, "quota périmé : on ne montre plus l'ancien chiffre")
         app.mini.fermer()

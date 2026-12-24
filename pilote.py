@@ -5,7 +5,7 @@ Lance par le compagnon, uniquement quand on clique dans une bulle ou le menu :
     python pilote.py fenetre   (ouvre puis referme la fenetre des pieces jointes : essai)
     python pilote.py essai     (ecrit, verifie, remet le brouillon : n'envoie rien)
     python pilote.py arreter | autoriser | refuser | nouveau | dictee
-    python pilote.py quota     (lit la page « Usage » et la referme)
+
     python pilote.py chat /chat/...   (ouvre cette discussion)
 Avec --chat=/chat/... en plus : agit dans cette discussion.
 Affiche "ok", ou la raison de l'echec.
@@ -18,7 +18,7 @@ import sys
 import time
 from ctypes import wintypes
 
-import abri
+
 import connecteur
 from connecteur import auto
 
@@ -255,74 +255,6 @@ def lire_reponse(racine, chemin):
     return json.dumps({"texte": texte or "Pas encore de réponse lisible dans cette discussion."})
 
 
-def remettre_devant(fenetre):
-    """Rend le premier plan a la fenetre qui l'avait avant la lecture."""
-    u, k = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
-    u.GetForegroundWindow.restype = wintypes.HWND
-    u.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.c_void_p]
-    u.SetForegroundWindow.argtypes = [wintypes.HWND]
-    actuelle = u.GetForegroundWindow()
-    if not fenetre or fenetre == actuelle or not connecteur.fenetre_valide(fenetre):
-        return
-    ici, autre = k.GetCurrentThreadId(), u.GetWindowThreadProcessId(actuelle, None)
-    lie = autre and u.AttachThreadInput(ici, autre, 1)
-    u.SetForegroundWindow(fenetre)
-    if lie:
-        u.AttachThreadInput(ici, autre, 0)
-
-
-def lire_quota(racine, seul=False):
-    """Ouvre la page « Usage », lit le quota et referme."""
-    uia = auto.uiautomation._AutomationClient.instance().IUIAutomation
-    hwnd = racine.NativeWindowHandle
-
-    def dialogue():
-        trouves = uia.ElementFromHandle(hwnd).FindAll(4, uia.CreatePropertyCondition(30003, 50032))
-        return auto.Control.CreateControlFromElement(trouves.GetElement(0)) if trouves.Length else None
-
-    def attendre(essai, duree=3.0):
-        fin = time.monotonic() + duree
-        while time.monotonic() < fin:
-            resultat = insister(essai)
-            if resultat:
-                return resultat
-            time.sleep(0.05)
-        return None
-
-    devant = connecteur.user32.GetForegroundWindow()
-    deja = dialogue() is not None  # l'utilisateur est dans ses reglages : on ne les referme pas
-    try:
-        quota = connecteur.quota_de(connecteur.lire_noms(hwnd))
-        if not quota:
-            if seul and deja:
-                return {"erreur": "Les réglages sont ouverts."}  # on ne change pas la page qu'il regarde
-            if not deja:
-                lieu = abri.Abri(lambda: hwnd)
-                lieu.uia = uia
-                barre = lieu.chercher_barre(hwnd, lieu.cadre())
-                if barre is None:
-                    return {"erreur": "Ouvre le menu latéral de l'application, puis réessaie."}
-                auto.Control.CreateControlFromElement(barre).GetExpandCollapsePattern().Expand()
-                reglages = attendre(lambda: chercher(racine, 50011, lambda nom, _: nom == "Paramètres", 0))
-                if not reglages:
-                    return {"erreur": "Je ne trouve pas « Paramètres » dans le menu du compte."}
-                reglages.GetInvokePattern().Invoke()
-            page = attendre(lambda: dialogue() and chercher(racine, 50000, lambda nom, _: re.match(r"Usage\b", nom), 0))
-            if not page:
-                return {"erreur": "Je ne trouve pas la page « Usage »."}
-            page.GetInvokePattern().Invoke()
-            quota = attendre(lambda: connecteur.quota_de(connecteur.lire_noms(hwnd)), 6.0)
-        return {"utilise": quota[0], "minutes": quota[1]} if quota else {"erreur": "Le quota n'apparaît pas sur la page « Usage »."}
-    finally:
-        ouvert = None if deja else dialogue()
-        if ouvert:
-            fermer = ouvert.ButtonControl(searchDepth=12, Name="Fermer")  # celui des reglages, pas celui de la fenetre
-            if fermer.Exists(1, 0.05):
-                fermer.GetInvokePattern().Invoke()
-                time.sleep(0.25)
-        remettre_devant(devant)
-
-
 def executer(action, option):
     hwnd = connecteur.trouver_hwnd()
     if not hwnd:
@@ -339,8 +271,7 @@ def executer(action, option):
         return envoyer(racine, texte, action == "envoyer", fichiers) if texte or fichiers else "Message vide."
     if action == "fenetre":
         return joindre(racine, [])
-    if action == "quota":
-        return json.dumps(lire_quota(racine, option == "seul"))
+
     if action == "liste":
         return json.dumps(connecteur.liste_chats(hwnd)[:12])
     if action == "lire":

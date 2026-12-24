@@ -62,6 +62,7 @@ class Menu:
    self.fenetre.opacite, self.montee = 0, 10
   self.dessiner()
   self.fondre(255, 0, 0.16)
+  self.app.actualiser_quota()
 
  def fondre(self, vers, montee, duree):
   """Il apparait en montant un peu, et disparait de meme."""
@@ -97,7 +98,8 @@ class Menu:
    if app.range:
     return [("titre", nom, "", None)] + nouveau + [
      ("action", "Montrer", "Ctrl+Alt+C", faire(lambda: app.ranger(False)))]
-   liste = [("titre", nom, "Codex" if cle == "openai" else "", None)] + nouveau + [
+   connexion = [] if r["quota_connecte"] else [("action", "Connecte-toi pour voir ton quota", "", faire(app.connecter_quota))]
+   liste = [("titre", nom, "Codex" if cle == "openai" else "", None)] + nouveau + connexion + [
     ("action", "Écrire un message", "Ctrl+Alt+M", faire(app.mini.ouvrir)),
     ("action", "Arrêter le chat vocal" if vocal else "Chat vocal", "", faire(app.voix.arreter if vocal else app.voix.demarrer)),
     ("action", "Dicter un message", "", faire(lambda: app.piloter("dictee"))),
@@ -129,7 +131,8 @@ class Menu:
    liste.append(("interrupteur", "Rentrer à sa place après", r["retour"], regler("retour", not r["retour"])))
   if cle != "openai":
    liste.append(("interrupteur", "Bouger de temps en temps", r["vivant"], regler("vivant", not r["vivant"])))
-  liste.append(("interrupteur", "Quota mis à jour tout seul", r["quota_auto"], regler("quota_auto", not r["quota_auto"])))
+  if r["quota_connecte"]:
+   liste.append(("action", "Déconnecter le quota", "", faire(app.deconnecter_quota)))
   liste.append(("page", "Micro", voix.nom_court(r["micro"]) if r["micro"] else "Automatique", aller("micro")))
   liste.append(("action", "Mises à jour", app.etat_maj(), lambda: (app.verifier_maj(True), self.dessiner())))
   if r["sourdine"]:
@@ -218,12 +221,14 @@ class Menu:
     d.texte(texte, x + 34, y + 8, w - 106, 20, encre, 14, True)
     part, quota, quand = self.app.quota()
     vise = self.survol == i
-    d.arc(x + w - 32, y + 8, 21, 0, 360, voile(c["bord"], t), 3.5)
-    if part:
-     d.arc(x + w - 32, y + 8, 21, -90, 360 * part, accent, 3.5)
-    l = d.largeur_texte(quota, 12, True) + 4
-    d.texte(quota, x + w - 38 - l, y + 9, l, 18, encre if part is not None else doux, 12, True)
-    texte_droit = quand if vise else self.app.version
+    if quota:
+     d.arc(x + w - 32, y + 8, 21, 0, 360, voile(c["bord"], t), 3.5)
+     if part:
+      d.arc(x + w - 32, y + 8, 21, -90, 360 * part, accent, 3.5)
+    l = d.largeur_texte(quota, 12, True) + 4 if quota else -30
+    if quota:
+     d.texte(quota, x + w - 38 - l, y + 9, l, 18, encre if part is not None else doux, 12, True)
+    texte_droit = quand if quand and vise else self.app.version
     l2 = d.largeur_texte(texte_droit, 10) + 4
     d.texte(texte_droit, x + w - 42 - l - l2, y + 11, l2, 16, doux, 10)
     d.traits([(x + 8, y + 37), (x + w - 8, y + 37)], c["bord"], 1)

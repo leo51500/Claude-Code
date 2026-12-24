@@ -69,6 +69,12 @@ mise à jour, il faut publier un nouveau tag `v*`. Les installations la
 téléchargent ensuite au démarrage et l'appliquent après la fermeture du
 compagnon.
 
+Pour voir ton quota : clic droit → **Connecte-toi pour voir ton quota**. C'est
+facultatif. Tu te connectes toi-même dans une fenêtre Microsoft Edge réservée au
+compagnon ; il lit ensuite la page « Usage » de ton compte en arrière-plan. Il
+n'enregistre pas ton mot de passe, et la connexion reste sur ton PC. **Réglages →
+Déconnecter le quota** l'efface.
+
 Pour cacher le compagnon : clic droit → **Cacher** (ou **Ctrl+Alt+C**). Sa tête
 dépasse de la barre de ton compte, en bas à gauche de France Student IA : clique dessus pour le remontrer. Pour le guide complet, les réglages et le dépannage, consulte
 [LISEZMOI.md](LISEZMOI.md).

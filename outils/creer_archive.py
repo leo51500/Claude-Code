@@ -26,6 +26,7 @@ FICHIERS = (
     "menu.py",
     "mise_a_jour.py",
     "pilote.py",
+    "quota_web.py",
     "voix.ps1",
     "voix.py",
     "outils/animations_mistral.py",

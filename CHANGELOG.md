@@ -2,6 +2,17 @@
 
 Les nouveautés de chaque version, de la plus récente à la plus ancienne.
 
+## 0.1.9 - 2026-12-24
+
+### Changé
+
+- **Le quota est toujours à jour dans le menu** : il est relu en arrière-plan après
+  chaque réponse, sans rien ouvrir dans l'application et sans prendre le clavier.
+- **Une seule connexion** : clique sur « Connecte-toi pour voir ton quota ». Une
+  fenêtre s'ouvre, puis se ferme toute seule. Il faut Microsoft Edge. La connexion
+  reste sur ton PC ; « Déconnecter le quota », dans les réglages, l'efface.
+- Sans connexion, le menu n'affiche ni cercle ni ancien chiffre.
+
 ## 0.1.8 - 2026-12-24
 
 ### Changé
