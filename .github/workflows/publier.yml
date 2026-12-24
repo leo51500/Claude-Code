@@ -17,12 +17,19 @@ jobs:
         with:
           python-version: "3.x"
       - name: Vérifier la version et créer l'archive
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
         shell: pwsh
         run: |
           $version = (Get-Content VERSION -Raw).Trim()
           if ("v$version" -ne $env:GITHUB_REF_NAME) {
             throw "Le tag $env:GITHUB_REF_NAME doit correspondre à VERSION (v$version)."
           }
+          cargo test --manifest-path moteur/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --manifest-path moteur/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item moteur/target/release/connecteur.exe connecteur.exe
           python outils/creer_archive.py --output CompagnonFranceStudentIA.zip
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Créer la release GitHub
@@ -30,5 +37,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
+          $version = [regex]::Escape($env:GITHUB_REF_NAME.TrimStart('v'))
+          $journal = (Get-Content CHANGELOG.md -Raw -Encoding utf8) -replace "`r", ''
+          $notes = [regex]::Match($journal, "(?ms)^## $version\b[^\n]*\n(.*?)(?=^## |\z)").Groups[1].Value.Trim()
+          if (-not $notes) { throw "CHANGELOG.md ne décrit pas $env:GITHUB_REF_NAME." }
+          Set-Content notes.md $notes -Encoding utf8
           gh release create $env:GITHUB_REF_NAME CompagnonFranceStudentIA.zip `
-            --title "Compagnon IA $env:GITHUB_REF_NAME" --generate-notes
+            --title "Compagnon IA $env:GITHUB_REF_NAME" --notes-file notes.md

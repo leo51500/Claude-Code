@@ -164,8 +164,36 @@ def tester_reglages():
             ligne[3]()
         noter(not app.reglages["demande"] and not app.masque,
               "désactiver le mode à la demande réaffiche le compagnon")
+        app.changer_etat("claude", "attente")
         app.appliquer_evenements([{"raccourci": 1}])
-        noter(not app.masque, "le raccourci est inactif hors mode à la demande")
+        f = app.fenetres["claude"]
+        g, _, d, _ = app.zone_travail(f.x + 1, f.y + 1)
+        noter(app.range and f.visible and 8 <= f.l < 100 and (f.x == g or f.x + f.l == d),
+            "Ctrl+Alt+C range le personnage au bord, un bout dépasse (%d px)" % f.l)
+        noter(app.mascotte() is None and app.reglages["range"], "rangé : ni bulle ni mini-chat, choix retenu")
+        noter([ligne[1] for ligne in (setattr(app.menu, "page", "accueil"), app.menu.lignes())[1]][1] == "Ressortir",
+            "rangé : le menu propose de le ressortir")
+        app.debut_glisser("claude", Souris(f.x, f.y, 0))
+        app.fin_glisser(Souris(f.x, f.y, 50))
+        noter(not app.range and not app.reglages["range"] and f.l > 100, "un clic sur le petit bout le ressort")
+        place = app.place
+        for cle in ("openai", "mistral", "mistral_large", "claude"):
+            app.cacher("claude")
+            app.changer_etat(cle, "attente")
+            f = app.fenetres[cle]
+            x, y, l, h = app.corps(cle)
+            x, y = int(x + l / 2), int(y + h / 2)
+            g, _, d, _ = app.zone_travail(x, y)
+            app.debut_glisser(cle, Souris(x, y, 0))
+            app.glisser(Souris(d - 1, y, 20))
+            app.fin_glisser(Souris(d - 1, y, 400))
+            noter(app.range and f.x + f.l == d, "lâché contre le bord : %s s'y range (%d px visibles)" % (cle, f.l))
+            app.ranger(False)
+            x, _, l, _ = app.corps(cle)
+            noter(not app.range and app.vol is None and x >= g and x + l <= d, "%s ressort entier dans l'écran" % cle)
+            app.cacher(cle)
+            app.place = place
+        app.changer_etat("claude", "attente")
 
         app.regler("retour", False)
         ligne = ligne_menu("reglages", "claude", "Rentrer à sa place après")
@@ -229,6 +257,11 @@ def tester_reglages():
             app.reglages["salues"].count("clawd") == 1,
             "le salut de Clawd est mémorisé sans doublon",
         )
+
+        app.saluer("mistral")
+        noter("mistral" in app.reglages["salues"], "Mistral salue")
+        app.menu.page, app.menu.cle = "accueil", "mistral_large"
+        noter(app.menu.lignes()[0][1] == "Mistral Large" and __import__("menu").theme("mistral_large"), "menu de Mistral Large")
 
         class FenetreTest:
             def __init__(self, visible):
@@ -347,6 +380,8 @@ def etape_1():
     for cle, etats in (
         ("claude", compagnon.ETATS_CLAWD),
         ("openai", compagnon.ETATS_CODEX),
+        ("mistral", compagnon.ETATS_CODEX),
+        ("mistral_large", compagnon.ETATS_CODEX),
     ):
         for etat in etats:
             planche = app.images.get(cle, {}).get(etat)

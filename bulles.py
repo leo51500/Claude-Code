@@ -448,7 +448,7 @@ class MiniChat:
         self.fermer()
         self.chat = chat
         import menu
-        c = menu.theme("openai" if self.app.persos["openai"]["visible"] else "claude")
+        c = menu.theme(next((cle for cle in ("openai", "mistral", "mistral_large") if self.app.persos[cle]["visible"]), "claude"))
         self.fond, self.bord, self.encre, self.doux, self.survol, self.accent = (
             "#%06x" % (c[n] & 0xFFFFFF)
             for n in ("fond", "bord", "encre", "doux", "survol", "accent")

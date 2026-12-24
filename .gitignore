@@ -17,3 +17,7 @@ outils/generer_images_ancien.py
 
 # Local installer state
 .installed
+
+# Programme Rust compile (fabrique par GitHub pour chaque version)
+moteur/target/
+connecteur.exe

@@ -3,7 +3,8 @@
 
 Le personnage reste cache tant que France Student IA n'est pas ouverte.
 Quand le compagnon s'arrete (arreter.bat), le connecteur s'arrete aussi.
-Le connecteur tourne dans ce programme-ci, pour economiser la memoire.
+La surveillance est faite par connecteur.exe (en Rust, tres leger) ; s'il manque
+ou ne demarre pas, connecteur.py prend le relais dans ce programme-ci.
 """
 import ctypes
 import json
@@ -52,6 +53,21 @@ def fermer_anciens_compagnons():
             continue
 
 
+def lancer_moteur():
+    """Lance connecteur.exe, qui lance le compagnon. Faux si ca n'a pas marche."""
+    moteur = os.path.join(ICI, "connecteur.exe")
+    if not os.path.isfile(moteur):
+        return False
+    try:
+        programme = subprocess.Popen([moteur, "--lancer", sys.executable, os.path.join(ICI, "compagnon.pyw")],
+            cwd=ICI, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return programme.wait(4) == 0
+    except subprocess.TimeoutExpired:
+        return True  # il tourne
+    except OSError:
+        return False
+
+
 def main():
     # Un seul lanceur a la fois. "verrou" doit rester en vie jusqu'a la fin.
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -64,6 +80,8 @@ def main():
         return
 
     fermer_anciens_compagnons()
+    if lancer_moteur():
+        return
     compagnon = lancer("compagnon.pyw", "--cache")
 
     def attendre_la_fin():

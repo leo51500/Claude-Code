@@ -13,11 +13,13 @@ THEMES = {
  ("claude", True): dict(fond=0xFFFAF9F5, bord=0xFFDDD9CC, encre=0xFF141413, doux=0xFF73726C, survol=0xFFEEEBE0, accent=0xFFC6613F),
  ("openai", False): dict(fond=0xFF181818, bord=0xFF363636, encre=0xFFFFFFFF, doux=0xFF9B9B9B, survol=0xFF2C2C2C, accent=0xFF339CFF),
  ("openai", True): dict(fond=0xFFFFFFFF, bord=0xFFE2E2E2, encre=0xFF0D0D0D, doux=0xFF6B6B6B, survol=0xFFF1F1F1, accent=0xFF0285FF),
+ ("mistral", False): dict(fond=0xFF1E1E1E, bord=0xFF3D3A36, encre=0xFFFFFFFF, doux=0xFFA39E96, survol=0xFF33302C, accent=0xFFFF8205),
+ ("mistral", True): dict(fond=0xFFFFFAEB, bord=0xFFE9E2CB, encre=0xFF1E1E1E, doux=0xFF756F63, survol=0xFFFFF0C3, accent=0xFFFA500F),
 }
 
 
 def theme(cle):
- return THEMES[cle, theme_clair()]
+ return THEMES[cle.split("_")[0], theme_clair()]
 
 
 class Menu:
@@ -49,10 +51,14 @@ class Menu:
   aller = lambda page: lambda: self.changer(page)
   faire = lambda fonction: lambda: (self.fermer(), fonction())
   regler = lambda nom, valeur: lambda: (app.regler(nom, valeur), self.dessiner())
-  nom = "Claude" if cle == "claude" else app.nom_codex()
+  nom = {"claude": "Claude", "openai": app.nom_codex(), "mistral": "Mistral"}.get(cle, "Mistral Large")
   if self.page == "accueil":
    vocal = app.voix.active
-   liste = [("titre", nom, "" if cle == "claude" else "Codex", None),
+   if app.range:
+    return [("titre", nom, "", None),
+     ("action", "Ressortir", "Ctrl+Alt+C", faire(lambda: app.ranger(False))),
+     ("action", "Fermer le compagnon", "", faire(lambda: app.file_evenements.put([{"quitter": True}])))]
+   liste = [("titre", nom, "Codex" if cle == "openai" else "", None),
     ("action", "Écrire un message", "Ctrl+Alt+M", faire(app.mini.ouvrir)),
     ("action", "Arrêter le chat vocal" if vocal else "Chat vocal", "", faire(app.voix.arreter if vocal else app.voix.demarrer)),
     ("action", "Dicter un message", "", faire(lambda: app.piloter("dictee"))),
@@ -64,6 +70,7 @@ class Menu:
    if app.animations(cle):
     liste.append(("page", "Animations", "", aller("animations")))
    liste += [("page", "Réglages", "", aller("reglages")), ("sep", "", "", None),
+    ("action", "Ranger au bord", "Ctrl+Alt+C", faire(app.ranger)),
     ("action", "Fermer le compagnon", "", faire(lambda: app.file_evenements.put([{"quitter": True}])))]
    return liste
   if self.page == "personnages":
@@ -160,7 +167,7 @@ class Menu:
   x, y = self.app.root.winfo_pointerxy()
   dedans = f.x + MARGE <= x < f.x + f.l - MARGE and f.y + MARGE <= y < f.y + f.h - MARGE
   appui = bool((ctypes.windll.user32.GetAsyncKeyState(1) | ctypes.windll.user32.GetAsyncKeyState(2)) & 0x8000)
-  if self.app.mascotte() is None or appui and not self.enfonce and not dedans:
+  if self.app.mascotte() is None and not self.app.range or appui and not self.enfonce and not dedans:
    self.fermer()  # clic ailleurs
    return
   self.enfonce = appui

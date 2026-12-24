@@ -8,6 +8,7 @@ FICHIERS = (
     "README.md",
     "VERSION",
     "LISEZMOI.md",
+    "CHANGELOG.md",
     "installer.ps1",
     "lancer.bat",
     "lancer_connecteur.bat",
@@ -18,6 +19,7 @@ FICHIERS = (
     "capture.py",
     "clawd_vol.py",
     "compagnon.pyw",
+    "connecteur.exe",
     "connecteur.py",
     "lanceur.pyw",
     "menu.py",
@@ -30,6 +32,8 @@ FICHIERS = (
     "outils/demarrage_auto.py",
     "outils/generer_images.py",
     "outils/mise_a_jour.ps1",
+    "outils/mistral_petit_chat.data",
+    "outils/mistral_LICENSE.txt",
     "outils/test_connecteur.py",
 )
 

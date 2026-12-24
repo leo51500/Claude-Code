@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Compagnon de bureau : deux petits personnages qui reagissent a l'IA.
+"""Compagnon de bureau : de petits personnages qui reagissent a l'IA.
 
-- Claude (orange) et Codex (bleu, nom interne "openai").
+- Claude (orange), Codex (bleu, nom interne "openai") et le chat de Mistral.
 - Bulles d'activite et mini-chat (bulles.py), clic droit pour le menu.
 - Fenetre transparente aux bords lisses, toujours devant les autres fenetres.
 - Clawd attrape a la souris se debat, puis se pose la ou on le lache (clawd_vol.py).
@@ -41,13 +41,16 @@ DOSSIER_IMAGES = os.path.join(DOSSIER, "images")
 DOSSIER_OFFICIEL = os.path.join(DOSSIER, "images_officielles")
 FICHIER_POSITION = os.path.join(DOSSIER, "position.json")
 FICHIER_REGLAGES = os.path.join(DOSSIER, "reglages.json")
-REGLAGES_DEPART = {"codex": "codex", "taille": 1, "demande": False, "bulles": True, "salues": [], "sourdine": [], "retour": False}
+REGLAGES_DEPART = {"codex": "codex", "taille": 1, "demande": False, "bulles": True, "salues": [], "sourdine": [], "retour": False, "range": False}
 CODEX = {"codex": "Codex", "dewey": "Dewey", "fireball": "Fireball", "hoots": "Hoots", "rocky": "Rocky",
     "seedy": "Seedy", "stacky": "Stacky", "bsod": "BSOD", "null-signal": "Null Signal"}
 TAILLES = ((0, "Comme dans les applications (très petite)"), (0.6, "Petite"), (1, "Normale"), (1.5, "Grande"))
 PORT_DEPART = 8765
 NB_PORTS = 20
 TAILLE_CASE = SOL = UNITE = 0
+CHATS = ("mistral", "mistral_large")  # Mistral, et la version dodue pour Mistral Large
+PART_VISIBLE = {"mistral": 0.45, "mistral_large": 0.42}  # range au bord : part qui depasse (sinon 0.36)
+BORD = 3  # pixels : lache contre le bord de l'ecran, il s'y range
 
 
 def facteur_taille(cle, taille):
@@ -74,9 +77,12 @@ def lire_taille(taille=1):
         "claude": facteur_taille("claude", taille),
         "openai": facteur_taille("openai", taille),
     }
+    chats = {cle: facteur_taille(cle, taille) for cle in CHATS}
+    cibles.update(chats)
     facteurs = {
         "claude": cibles["claude"] / source_claude,
         "openai": cibles["openai"] / source_codex,
+        **chats,
     }
     TAILLE_CASE = case * facteurs["claude"]
     SOL = math.ceil(sol * facteurs["claude"])
@@ -86,7 +92,7 @@ def lire_taille(taille=1):
 
 lire_taille()
 
-NOMS = {"claude": "Claude (orange)", "openai": "Codex (bleu)"}
+NOMS = {"claude": "Claude (orange)", "openai": "Codex (bleu)", "mistral": "Mistral", "mistral_large": "Mistral Large"}
 
 ETATS = [
     ("attente", "En attente"),
@@ -120,6 +126,8 @@ ETATS_FALLBACK = {
     ("openai", "besoin"): "salut",
     ("openai", "saut"): "termine",
 }
+for _chat in CHATS:
+    ETATS_FALLBACK.update({(_chat, "besoin"): "salut", (_chat, "saut"): "termine", (_chat, "reflexion"): "travail"})
 SOMMEIL_APRES = 60    # secondes sans clavier ni souris
 IMMOBILE_APRES = 120  # secondes de sommeil avant de ne plus bouger
 
@@ -150,6 +158,19 @@ DUREES = {
         "termine": [140] * 4 + [280],
         "erreur": [140] * 7 + [240],
     },
+}
+
+
+# Rythme de Mistral Vibe : 160 ms par image, un tour, puis un long repos.
+DUREES["mistral"] = DUREES["mistral_large"] = {
+    "attente": [160] * 26 + [45000],
+    "travail": [160] * 26,
+    "salut": [220, 160, 220, 160],
+    "termine": [100] * 4 + [250],
+    "pret": [100] * 5 + [1200],
+    "marche_droite": [110] * 4,
+    "marche_gauche": [110] * 4,
+    "erreur": [80] * 4 + [1200],
 }
 
 
@@ -253,6 +274,27 @@ def redimensionner_image(image, facteur):
             debut_cible = (y * largeur + x) * 4
             pixels[debut_cible:debut_cible + 4] = source[debut_source:debut_source + 4]
     return Image(largeur, hauteur, zlib.compress(pixels))
+
+
+def image_rangee(cle, image, a_gauche):
+    """Le petit bout du personnage qui depasse du bord de l'ecran, et sa hauteur dans l'image."""
+    source, l = image.pixels(), image.largeur
+    rangs = [source[y * l * 4:(y + 1) * l * 4] for y in range(image.hauteur)]
+    pleins = [y for y, rang in enumerate(rangs) if any(rang[3::4])]
+    colonnes = [x for x in range(l) if any(rangs[y][x * 4 + 3] for y in pleins)]
+    if not pleins:
+        return image, 0
+    g, d, h, b = colonnes[0], colonnes[-1] + 1, pleins[0], pleins[-1] + 1
+    large = max(8, round((d - g) * PART_VISIBLE.get(cle, 0.36)))
+    if cle in CHATS:  # c'est toujours la tete du chat qui depasse
+        g = d - large
+    elif a_gauche:
+        g = d - large
+    bouts = []
+    for y in range(h, b):
+        pixels = [rangs[y][x * 4:x * 4 + 4] for x in range(g, g + large)]
+        bouts.append(b"".join(reversed(pixels) if cle in CHATS and not a_gauche else pixels))
+    return Image(large, b - h, zlib.compress(b"".join(bouts))), h
 
 
 def lire_image(chemin):
@@ -530,6 +572,15 @@ class Application:
                 self.reglages.update(json.load(f))
         except (OSError, ValueError):
             pass
+        self.range = bool(self.reglages["range"])  # au bord de l'ecran : un petit bout depasse
+        self.rangees = {}
+        k = self.noyau = ctypes.WinDLL("kernel32")
+        k.CreateEventW.restype = wintypes.HANDLE
+        k.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+        k.SetEvent.argtypes = k.ResetEvent.argtypes = [wintypes.HANDLE]
+        self.signal_range = k.CreateEventW(None, True, False, "CompagnonFranceStudentRange")
+        self.signal_relire = k.CreateEventW(None, False, False, "CompagnonFranceStudentRelire")
+        self.prevenir_connecteur()
         self.bulles = bulles.Bulles(self, Fenetre)
         self.mini = bulles.MiniChat(self)
         self.voix = voix.Voix(self)
@@ -547,6 +598,7 @@ class Application:
     def charger_images(self):
         echelles = lire_taille(self.reglages.get("taille", 1))
         self.largeur_case = self.hauteur_case = 1
+        self.rangees = {}
         for cle in NOMS:
             self.images[cle] = {}
             for etat in [nom for nom, _ in ETATS] + list(ETATS_CODEX + ETATS_CLAWD) + self.animations(cle):
@@ -617,7 +669,7 @@ class Application:
 
     def placer(self):
         gauche, haut, droite, bas = self.ecran()
-        largeur = self.largeur_case * len(NOMS)
+        largeur = self.largeur_case * 2
         try:
             with open(FICHIER_POSITION, "r", encoding="utf-8") as f:
                 donnees = json.load(f)
@@ -629,21 +681,84 @@ class Application:
         x = max(gauche + 40 - largeur, min(x, droite - 40))
         self.place = (x, max(haut, min(y, bas - 100)))
 
+    def rang(self, cle):
+        """Claude a gauche, les autres a droite (un seul est affiche a la fois)."""
+        return 0 if cle == "claude" else 1
+
     def coin(self, cle, image):
         """Coin haut gauche de l'image d'un personnage a sa place."""
-        x = self.place[0] + list(NOMS).index(cle) * self.largeur_case
+        x = self.place[0] + self.rang(cle) * self.largeur_case
         repos = self.images[cle]["attente"][0]
         bas = self.place[1] + self.ecart + (self.hauteur_case - repos.hauteur) // 2 + repos.hauteur - repos.sol
         return x + (self.largeur_case - image.largeur) // 2, bas + image.sol - image.hauteur
 
     def montrer(self, cle, image):
         self.persos[cle]["image"] = image
-        if not self.masque and (cle != "claude" or self.vol is None):
+        if self.range:
+            if not self.masque:
+                self.montrer_range(cle)
+        elif not self.masque and (cle != "claude" or self.vol is None):
             self.fenetres[cle].afficher(image, *self.coin(cle, image))
+
+    def montrer_range(self, cle):
+        repos = self.images[cle]["attente"][0]
+        x, y = self.coin(cle, repos)
+        g, haut, d, bas = self.zone_travail(x + repos.largeur // 2, y + repos.hauteur // 2)
+        a_gauche = x + repos.largeur / 2 < (g + d) / 2
+        if (cle, a_gauche) not in self.rangees:
+            self.rangees[cle, a_gauche] = image_rangee(cle, repos, a_gauche)
+        image, decalage = self.rangees[cle, a_gauche]
+        y = max(haut, min(y + decalage, bas - image.hauteur))
+        self.fenetres[cle].afficher(image, g if a_gauche else d - image.largeur, y)
+
+    def prevenir_connecteur(self):
+        """Range : le connecteur ne lit plus rien. Ressorti : il relit tout de suite."""
+        if self.range:
+            self.noyau.SetEvent(self.signal_range)
+        else:
+            self.noyau.ResetEvent(self.signal_range)
+            self.noyau.SetEvent(self.signal_relire)
+
+    def ranger(self, oui=True):
+        """Range le personnage au bord de l'ecran (un petit bout depasse), ou le ressort."""
+        if self.range == oui:
+            return
+        self.mini.fermer()
+        self.menu.fermer()
+        self.voix.arreter()
+        self.vol = self.glisse = None
+        self.range = oui
+        self.regler("range", oui)
+        self.prevenir_connecteur()
+        for cle, perso in self.persos.items():
+            if perso["visible"]:
+                perso["etat"], perso["sommeil"] = "attente", None
+                self.finir_geste(cle)
+                if not oui:
+                    self.commencer_geste(cle, "etirement" if cle == "claude" else "salut")
+        self.derniere_action = time.monotonic()
+        self.root.after_cancel(self.reveil)
+        self.reveil = self.root.after(15, self.ticks)
+
+    def contre_le_bord(self, e):
+        """Vrai si la souris touche le bord gauche ou droit de l'ecran."""
+        g, _, d, _ = self.zone_travail(e.x_root, e.y_root)
+        return e.x_root <= g + BORD or e.x_root >= d - 1 - BORD
+
+    def ranger_ici(self, cle, e):
+        """Lache contre le bord : il s'y range, et ressortira juste a cote."""
+        if cle == "claude":
+            self.poser_ici()
+            self.vol = None
+        g, _, d, _ = self.zone_travail(e.x_root, e.y_root)
+        x, _, l, _ = self.corps(cle)
+        self.place = (self.place[0] + round(max(g + 16, min(x, d - 16 - l)) - x), self.place[1])
+        self.enregistrer_position()
+        self.ranger()
 
     def replacer(self):
         for cle, perso in self.persos.items():
-            if perso["visible"] and perso["image"]:
+            if perso["visible"] and (perso["image"] or self.range):
                 self.montrer(cle, perso["image"])
 
     def enregistrer_position(self):
@@ -655,6 +770,9 @@ class Application:
 
     # ---------------------------------------------------------------- souris
     def debut_glisser(self, cle, e):
+        if self.range:
+            self.glisse = {"cle": cle, "range": True}
+            return
         self.glisse = {"cle": cle, "x": e.x_root, "y": e.y_root, "bouge": False,
             "place": (self.place[0], self.place[1] + self.ecart), "points": [(e.time, e.x_root, e.y_root)],
             "repere": (e.x_root, e.y_root)}
@@ -665,7 +783,7 @@ class Application:
 
     def glisser(self, e):
         g = self.glisse
-        if not g:
+        if not g or "range" in g:
             return
         dx, dy = e.x_root - g["x"], e.y_root - g["y"]
         porte = g["cle"] == "claude"
@@ -689,7 +807,7 @@ class Application:
         if max(abs(mx), abs(my)) >= 4:
             g["repere"] = (e.x_root, e.y_root)
         if abs(mx) >= 4:
-            self.commencer_geste("openai", "marche_droite" if mx > 0 else "marche_gauche")
+            self.commencer_geste(g["cle"], "marche_droite" if mx > 0 else "marche_gauche")
 
     def vitesse_souris(self, instant):
         """Vitesse sur les 90 dernieres millisecondes, comme dans l'application."""
@@ -704,10 +822,16 @@ class Application:
         g = self.glisse
         if not g:
             return
+        if "range" in g:  # un clic sur le petit bout le ressort
+            self.glisse = None
+            self.ranger(False)
+            return
         aimant = getattr(e, "state", 0) & 0x20000  # touche Alt : dans le coin le plus proche, comme Codex
         if g["cle"] == "claude":
             clawd = self.persos["claude"]
-            if self.vol and aimant:
+            if self.vol and not aimant and g.get("bouge") and self.contre_le_bord(e):
+                self.ranger_ici("claude", e)
+            elif self.vol and aimant:
                 self.aimanter("claude", e)
             elif self.vol and self.reglages["retour"]:
                 self.vol.lacher(self.vitesse_souris(e.time))
@@ -719,22 +843,33 @@ class Application:
                 self.mini.ouvrir()
         elif g["bouge"]:
             if aimant:
-                self.aimanter("openai", e)
+                self.aimanter(g["cle"], e)
+            elif self.contre_le_bord(e):
+                return self.ranger_ici(g["cle"], e)
             self.enregistrer_position()
-            self.finir_geste("openai")
+            self.finir_geste(g["cle"])
         else:
             self.mini.ouvrir()
         self.glisse = None
+
+    def corps(self, cle):
+        """Rectangle du corps d'un personnage a sa place."""
+        if cle == "claude":  # ses pieds, au milieu de son corps
+            x, y = (v * UNITE for v in self.maison())
+            return x - 12 * TAILLE_CASE, y - 17 * TAILLE_CASE, 24 * TAILLE_CASE, 17 * TAILLE_CASE
+        image = self.images[cle]["attente"][0]
+        return self.sans_bords(cle, *self.coin(cle, image), image.largeur, image.hauteur)
+
+    def sans_bords(self, cle, x, y, l, h):
+        if cle in CHATS:  # le chat est couche : le haut de l'image est vide
+            return x + l // 12, y + h * 9 // 16, l * 5 // 6, h * 7 // 16
+        return x + l // 8, y + h // 7, l * 3 // 4, h * 5 // 6
 
     def aimanter(self, cle, e):
         """Change sa place pour le coin de l'ecran le plus proche de la souris."""
         g, h, d, b = self.zone_travail(e.x_root, e.y_root)
         a_gauche, en_haut = e.x_root < (g + d) / 2, e.y_root < (h + b) / 2
-        if cle == "claude":  # ses pieds, au milieu de son corps
-            x, y = (v * UNITE for v in self.maison())
-            rect = (x - 12 * TAILLE_CASE, y - 17 * TAILLE_CASE, 24 * TAILLE_CASE, 17 * TAILLE_CASE)
-        else:
-            rect = self.mascotte()
+        rect = self.corps(cle)
         x = g + 16 if a_gauche else d - 16 - rect[2]
         y = h + 16 if en_haut else b - 16 - rect[3]
         self.place = (self.place[0] + round(x - rect[0]), self.place[1] + round(y - rect[1]))
@@ -791,7 +926,9 @@ class Application:
     # ---------------------------------------------- bulles, menu et reglages
     def mascotte(self):
         """Rectangle du personnage affiche, sans ses bords vides, ou None."""
-        for cle in ("openai", "claude"):
+        if self.range:
+            return None  # range : ni bulle ni mini-chat
+        for cle in ("openai",) + CHATS + ("claude",):
             f = self.fenetres[cle]
             if self.persos[cle]["visible"] and f.visible:
                 if cle == "claude":
@@ -799,7 +936,7 @@ class Application:
                     if isinstance(f.image, ImageVol):
                         return f.x, f.y, f.l, f.h
                     return f.x + f.l // 2 - round(12 * TAILLE_CASE), f.y + f.h - f.image.sol - h, round(24 * TAILLE_CASE), h
-                return f.x + f.l // 8, f.y + f.h // 7, f.l * 3 // 4, f.h * 5 // 6
+                return self.sans_bords(cle, f.x, f.y, f.l, f.h)
         return None
 
     def zone_travail(self, x, y, entiere=False):
@@ -911,14 +1048,16 @@ class Application:
 
     def saluer(self, cle):
         """Le premier bonjour de chaque personnage."""
-        nom = "clawd" if cle == "claude" else self.reglages["codex"]
+        if self.range:
+            return
+        nom = {"claude": "clawd", "openai": self.reglages["codex"]}.get(cle, cle)
         if nom not in self.reglages["salues"]:
             self.regler("salues", self.reglages["salues"] + [nom])
-            self.bulles.informer("Salut, moi c'est %s" % ("Claude" if cle == "claude" else CODEX[nom]), "Je suis là pour t'aider à suivre tes discussions.")
+            self.bulles.informer("Salut, moi c'est %s" % ("Claude" if cle == "claude" else CODEX.get(nom) or NOMS[cle]), "Je suis là pour t'aider à suivre tes discussions.")
 
     def surprise(self, cle):
         self.mini.fermer()  # le double-clic joue une animation, sans la barre
-        jeux = self.animations(cle)
+        jeux = ["travail"] if cle in CHATS else self.animations(cle)  # un clic relance le chat, comme dans Vibe
         if jeux and self.persos[cle]["etat"] == "attente" and not self.vol:
             self.commencer_geste(cle, random.choice(jeux))
 
@@ -1018,22 +1157,22 @@ class Application:
             perso["sommeil"] = maintenant
             self.commencer_geste("claude", "sieste")
 
-    def vie_de_codex(self, perso):
+    def vie_de_codex(self, cle, perso):
         """Il saute quand la souris passe sur lui."""
         geste = perso["geste"]
-        if self.survole("openai"):
+        if self.survole(cle):
             if not geste or geste["nom"] == "salut":
-                self.commencer_geste("openai", "saut")
+                self.commencer_geste(cle, "saut")
         elif geste and geste["nom"] == "saut":
             if perso["etat"] == "pret":
                 perso["etat"] = "attente"  # la souris est passee dessus : c'est vu
-            self.finir_geste("openai")
+            self.finir_geste(cle)
 
     def animer(self, cle, perso, maintenant):
         if cle == "claude":
             self.vie_de_clawd(perso, maintenant)
         else:
-            self.vie_de_codex(perso)
+            self.vie_de_codex(cle, perso)
         geste = perso["geste"]
         courant = geste or perso
         if maintenant < courant["suivant"]:
@@ -1097,7 +1236,7 @@ class Application:
             self.commencer_geste(cle, "ordinateur")
         if apparait:
             self.saluer(cle)
-        if cle == "openai" and apparait and etat == "attente" and not getattr(self, "deja_salue", False):
+        if cle != "claude" and apparait and etat == "attente" and not getattr(self, "deja_salue", False):
             self.deja_salue = True
             self.commencer_geste(cle, "salut")
         return True
@@ -1124,13 +1263,19 @@ class Application:
                 self.voix.recevoir(evt["voix"], evt["de"])
                 continue
             if evt.get("raccourci") == 2:
+                self.ranger(False)
                 if self.masque:
                     self.masquer(False)
                 self.mini.ouvrir()
                 continue
             if evt.get("raccourci"):
-                if self.reglages["demande"]:
+                if self.range:
+                    self.masquer(False)
+                    self.ranger(False)
+                elif self.reglages["demande"]:
                     self.masquer(not self.masque)
+                elif any(perso["visible"] for perso in self.persos.values()):
+                    self.ranger()
                 continue
             if "retour" in evt:
                 evt["retour"](evt["reponse"])
@@ -1155,7 +1300,9 @@ class Application:
             etat = ALIAS_ETATS.get(etat, etat)
             if etat not in REGLAGES and etat not in ETATS_CACHER:
                 continue
-            if personnage in ("lesdeux", "tous", "both", "all", "*"):
+            if personnage in ("lesdeux", "both") and etat not in ETATS_CACHER:
+                cibles = ["claude", "openai"]
+            elif personnage in ("lesdeux", "tous", "both", "all", "*"):
                 cibles = list(NOMS)
             elif personnage in self.persos:
                 cibles = [personnage]
@@ -1199,10 +1346,10 @@ class Application:
 
     def eviter_notifications(self):
         """Windows garde ses notifications au-dessus de tout : on s'ecarte."""
-        if self.glisse or self.vol:
+        if self.glisse or self.vol or self.range:
             return
         x, y = self.place
-        visibles = [i for i, cle in enumerate(NOMS) if self.persos[cle]["visible"]]
+        visibles = [self.rang(cle) for cle in NOMS if self.persos[cle]["visible"]]
         gauche = x + min(visibles) * self.largeur_case
         droite = x + (max(visibles) + 1) * self.largeur_case
         nouveau = y
@@ -1281,7 +1428,7 @@ class Application:
     def ticks(self):
         maintenant = time.monotonic()
         if maintenant >= getattr(self, "prochain_devant", 0.0):
-            self.prochain_devant = maintenant + 0.5
+            self.prochain_devant = maintenant + (2 if self.range else 0.5)
             visibles = [cle for cle in NOMS if self.persos[cle]["visible"]]
             for cle in visibles:
                 self.rester_devant(self.fenetres[cle])
@@ -1303,9 +1450,9 @@ class Application:
         if self.vol:
             self.avancer_vol(maintenant)
         for cle, perso in self.persos.items():
-            if perso["visible"] and not (cle == "claude" and self.vol):
+            if perso["visible"] and not self.range and not (cle == "claude" and self.vol):
                 self.animer(cle, perso, maintenant)
-        if self.reglages["demande"] and not self.masque and not self.mini.top and not self.menu.ouvert and ctypes.windll.user32.GetAsyncKeyState(1) & 0x8000:
+        if self.reglages["demande"] and not self.range and not self.masque and not self.mini.top and not self.menu.ouvert and ctypes.windll.user32.GetAsyncKeyState(1) & 0x8000:
             x, y = self.root.winfo_pointerxy()
             if not any(f.x <= x < f.x + f.l and f.y <= y < f.y + f.h for f in list(self.fenetres.values()) + self.bulles.fenetres()):
                 self.masquer(True)  # clic ailleurs : il se range
@@ -1317,6 +1464,9 @@ class Application:
         # (500 ms quand aucun personnage n'est affiche, tres vite pendant un vol).
         if self.vol or self.menu.ouvert:
             self.reveil = self.root.after(8 if self.vol else 30, self.ticks)
+            return
+        if self.range:  # dessin fixe : presque aucun reveil
+            self.reveil = self.root.after(500, self.ticks)
             return
         echeance = maintenant + 0.5
         for perso in self.persos.values():
@@ -1383,7 +1533,7 @@ def main():
 
 
 def afficher_installation_mise_a_jour(app):
-    app.masque = False
+    app.masque = app.range = False
     app.changer_etat("claude", "travail")
     app.bulles.informer(
         "Mise à jour",

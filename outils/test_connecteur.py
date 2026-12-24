@@ -49,7 +49,10 @@ verifier(not obs["en_cours"] and not obs["reflexion"] and not obs["erreur"],
 obs = C.analyser(composer("GPT 6 Sol"))
 verifier(obs["fournisseur"] == "openai", "modele GPT reconnu comme OpenAI")
 
-# 3. Gemini / Mistral : pas de personnage.
+verifier(C.fournisseur_de("Mistral Medium 3.5") == C.fournisseur_de("Devstral 2") == "mistral", "modeles Mistral reconnus")
+verifier(C.fournisseur_de("Mistral Large 3") == "mistral_large", "Mistral Large reconnu")
+
+# 3. Gemini : pas de personnage.
 obs = C.analyser(composer("Gemini 3.1 Pro"))
 verifier(obs["fournisseur"] is None, "Gemini ignore")
 
@@ -174,7 +177,7 @@ verifier(cx.envoyes == [], "app fermee : aucun message")
 # Application ouverte avec Claude au repos.
 sequence["noms"] = composer("Claude Opus 5.6")
 cx.tick(123)
-verifier(cx.envoyes == [("openai", "cache"), ("claude", "attente")],
+verifier(cx.envoyes == [("openai", "cache"), ("mistral", "cache"), ("mistral_large", "cache"), ("claude", "attente")],
          "repos Claude : OpenAI cache, Claude en attente")
 
 # Claude se met a reflechir.

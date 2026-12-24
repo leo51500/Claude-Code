@@ -413,6 +413,84 @@ def planche_openai():
 
 
 # ---------------------------------------------------------------------------
+# Mistral : « Petit Chat », la mascotte de Mistral Vibe, et sa version dodue
+# affichee pour Mistral Large. Points et mouvements d'origine (licence Apache
+# 2.0, voir README.md) ; le remplissage en couleurs est un ajout.
+# ---------------------------------------------------------------------------
+
+CHAT_BORD = c("#1e1e1e")
+CHAT_COULEURS = [c("#ffd800"), c("#ffaf00"), c("#ff8205"), c("#fa500f"), c("#e10500")]
+
+
+def lire_chats():
+    """Les poses successives de chaque chat : {nom: [ensemble de points, ...]}."""
+    chats, points, ligne_y = {}, set(), 0
+
+    def lot(texte):
+        return {tuple(int(v) for v in paire.split(",")) for paire in texte.split()}
+
+    with open(os.path.join(ICI, "mistral_petit_chat.data"), "r", encoding="ascii") as f:
+        for ligne in f.read().splitlines():
+            if ligne.startswith("#"):
+                poses = chats[ligne[1:].strip()] = []
+                points, ligne_y = set(), 0
+            elif "|" in ligne:
+                if not poses:
+                    poses.append(points)
+                enleve, ajoute = ligne.split("|")
+                points = (points - lot(enleve)) | lot(ajoute.split("#")[0])
+                poses.append(points)
+            else:
+                points |= {(int(x), ligne_y) for x in ligne.split()}
+                ligne_y += 1
+    return chats
+
+
+def chat(points, large, dx=0, dy=0, miroir=False):
+    if miroir:
+        points = {(large - 1 - x, y) for x, y in points}
+    # Tout ce que l'exterieur n'atteint pas est l'interieur du chat.
+    dehors, pile = set(), [(-1, -1)]
+    while pile:
+        x, y = pile.pop()
+        if (x, y) in dehors or (x, y) in points or not (-1 <= x <= large and -1 <= y <= 12):
+            continue
+        dehors.add((x, y))
+        pile += [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)]
+    t = Toile()
+    gauche, haut = (COTE - 3 * large) // 2 + dx, SOL - 32 + dy
+    for y in range(12):
+        for x in range(large):
+            if (x, y) in points:
+                coul = CHAT_BORD
+            elif (x, y) not in dehors:
+                coul = CHAT_COULEURS[max(0, min(4, (y - 1) // 2))]
+            else:
+                continue
+            t.rect(gauche + 3 * x, haut + 3 * y, gauche + 3 * x + 2, haut + 3 * y + 2, coul)
+    return t
+
+
+def planche_mistral(nom="LeChat", large=22):
+    poses = lire_chats()[nom]
+    tour = [chat(points, large) for points in poses[:-1]]
+    debout, cligne, baisse, dort = poses[0], poses[1], poses[13], poses[14]
+    p = {}
+    p["attente"] = tour + [chat(poses[-1], large)]  # un tour d'animation, puis un long repos
+    p["travail"] = tour    # le meme tour sans arret, comme leur roue d'attente
+
+    p["salut"] = [chat(debout, large), chat(cligne, large), chat(debout, large), chat(cligne, large)]
+    saute = [(0, debout), (-6, cligne), (-10, cligne), (-6, cligne), (0, debout)]
+    p["termine"] = [chat(points, large, dy=dy) for dy, points in saute]
+    p["pret"] = p["termine"] + [chat(debout, large)]
+    pas = [(0, poses[0]), (-3, poses[4]), (0, poses[7]), (-3, poses[4])]
+    p["marche_droite"] = [chat(points, large, dy=dy) for dy, points in pas]
+    p["marche_gauche"] = [chat(points, large, dy=dy, miroir=True) for dy, points in pas]
+    p["erreur"] = [chat(baisse, large, dx=d) for d in (-2, 2, -2, 2)] + [chat(dort, large)]
+    return p
+
+
+# ---------------------------------------------------------------------------
 # Enregistrement
 # ---------------------------------------------------------------------------
 
@@ -439,7 +517,7 @@ def apercu(chemin, planches):
     rang = 0
     for planche in planches.values():
         for etat in ORDRE_ETATS:
-            for i, toile in enumerate(planche[etat]):
+            for i, toile in enumerate(planche.get(etat, [])):
                 grande.coller(toile, i * COTE, rang * COTE)
             rang += 1
     ecrire_png(chemin, grande, echelle=1)
@@ -454,7 +532,13 @@ def en_texte(toile):
 
 
 def main():
-    planches = {"claude": planche_claude(), "openai": planche_openai()}
+    planches = {
+        "claude": planche_claude(), "openai": planche_openai(),
+        "mistral": planche_mistral(), "mistral_large": planche_mistral("LeChonk", 26),
+    }
+    if "--seulement" in sys.argv:
+        debut = sys.argv[sys.argv.index("--seulement") + 1]
+        planches = {cle: p for cle, p in planches.items() if cle.startswith(debut)}
     if "--texte" in sys.argv:
         i = sys.argv.index("--texte")
         perso, etat, numero = sys.argv[i + 1:i + 4]

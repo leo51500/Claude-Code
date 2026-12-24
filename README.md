@@ -1,7 +1,7 @@
 # Compagnon-France-Student-IA Non officiel
 
-Un petit compagnon Windows qui affiche **Clawd** (Claude, orange) et **Codex**
-(OpenAI, bleu) sur le bureau. Il suit localement l'activité de la fenêtre
+Un petit compagnon Windows qui affiche **Claude** (orange), **Codex** (OpenAI,
+bleu) et le chat de **Mistral** sur le bureau. Il suit localement l'activité de la fenêtre
 France Student IA et anime le personnage correspondant au modèle utilisé.
 Les personnages peuvent rester cachés quand l'application est fermée.
 
@@ -10,6 +10,12 @@ Les personnages peuvent rester cachés quand l'application est fermée.
 > Codex et les autres noms de produits appartiennent à leurs propriétaires.
 > Ce compagnon ne remplace, ne modifie et n'est distribué par aucune de ces
 > applications.
+
+Les points et les mouvements du chat de Mistral viennent de
+[Mistral Vibe](https://github.com/mistralai/mistral-vibe) (licence Apache 2.0,
+copie dans `outils/mistral_LICENSE.txt`). Modifications : mise en couleurs,
+agrandissement, et animations de saut, de marche et d'erreur ajoutées. Projet
+non affilié à Mistral AI.
 
 ## Installer en une commande
 
@@ -32,6 +38,9 @@ L'installation ne demande pas de droits administrateur.
 
 Cette commande exécute le script PowerShell hébergé dans ce dépôt. Tu peux
 [consulter son contenu](installer.ps1) avant de la lancer.
+
+Les nouveautés de chaque version sont dans le
+[journal des versions](CHANGELOG.md).
 
 ## Utilisation et mises à jour
 

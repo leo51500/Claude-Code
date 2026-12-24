@@ -1,6 +1,6 @@
 # Compagnon de bureau — guide simple
 
-Ce petit programme affiche deux personnages sur ton bureau Windows :
+Ce petit programme affiche un personnage sur ton bureau Windows :
 
 - **Claude** : Clawd, la mascotte orange de Claude Code.
 - **Codex** (OpenAI) : le petit nuage bleu avec `>_` sur le visage.
@@ -9,6 +9,9 @@ Ce petit programme affiche deux personnages sur ton bureau Windows :
 > **Projet indépendant et non officiel.** Il n'est affilié ni à Anthropic, ni
 > à OpenAI, ni aux développeurs de France Student IA. Il ne remplace, ne
 > modifie et n'est distribué par aucune de ces applications.
+
+- **Mistral** : « Petit Chat », le chat de Mistral Vibe. Une version plus dodue
+  apparaît avec Mistral Large.
 
 Les réglages sont dans le menu du **clic droit** sur le personnage. Il est posé sur un fond transparent, reste au-dessus des autres
 fenêtres et ne bloque pas les clics autour de lui.
@@ -46,7 +49,8 @@ déjà installée démarre.
 
 ### Publier une mise à jour
 
-Modifie `VERSION` (par exemple `0.1.1`), enregistre et pousse les changements,
+Modifie `VERSION` (par exemple `0.1.1`), ajoute une partie `## 0.1.1 - date`
+en haut de `CHANGELOG.md` (elle devient le texte de la release), enregistre et pousse les changements,
 puis pousse le tag correspondant :
 
 ```powershell
@@ -91,6 +95,16 @@ Réinstalle Python depuis <https://www.python.org/downloads/> en cochant cette c
 - Windows garde ses notifications au-dessus de tous les programmes. Quand
   l'une d'elles arrive sur le personnage, il se décale, puis revient.
 - Il reste devant les fenêtres, mais derrière la barre des tâches.
+
+---
+
+### Le ranger au bord, et le ressortir
+
+- **Ranger** : lâche-le contre le bord gauche ou droit de l'écran, fais
+  **Ctrl+Alt+C**, ou clic droit puis **Ranger au bord**. Un petit bout dépasse.
+- **Ressortir** : clique sur le petit bout, ou refais **Ctrl+Alt+C**.
+- Rangé, il n'affiche plus de bulles et ne lit plus les discussions. Il reste
+  rangé au prochain démarrage.
 
 ---
 
@@ -219,7 +233,8 @@ python outils/generer_images.py
 
 ## 5. Connexion à l'application France Student IA
 
-La connexion se fait avec **`connecteur.py`**, sans extension de navigateur.
+La connexion se fait avec **`connecteur.exe`** (en Rust, sources dans `moteur/`),
+ou `connecteur.py` s'il manque, sans extension de navigateur.
 L'application France Student IA installée sur le PC (`francestudent-gpt.exe`)
 est une fenêtre Tauri : Windows laisse lire son contenu avec
 l'« accessibilité ». Le connecteur regarde donc simplement la fenêtre :
@@ -246,7 +261,8 @@ Le connecteur ne lit le contenu de la fenêtre que quand c'est utile :
   1,5 s quand tu te sers du PC, 3 s sinon), pour ne rien manquer ;
 - application au premier plan : toutes les 0,8 s juste après un clic ou une
   frappe, 3 s sinon ;
-- pendant qu'une IA répond : toutes les 0,7 s.
+- pendant qu'une IA répond : toutes les secondes ;
+- compagnon rangé au bord : aucune lecture des réponses.
 
 Mesure faite sur ce PC : la vérification « l'app est-elle ouverte ? » prend
 environ 1,5 milliseconde, et une lecture complète du contenu environ 35 ms
@@ -317,6 +333,7 @@ Le compagnon écoute sur la première adresse libre à partir de 8765
 | `outils/mise_a_jour.ps1` | Applique une mise à jour après la fermeture du programme. |
 | `outils/creer_archive.py` | Construit l'archive distribuée avec une release. |
 | `.github/workflows/publier.yml` | Crée une release quand un tag `v*` est poussé. |
+| `CHANGELOG.md` | Les nouveautés de chaque version. |
 | `VERSION` | Version actuelle, à faire correspondre au prochain tag de release. |
 | `lancer.bat` | Double-clique pour lancer le compagnon et le connecteur ensemble. |
 | `arreter.bat` | Double-clique pour tout arrêter. |
@@ -326,7 +343,8 @@ Le compagnon écoute sur la première adresse libre à partir de 8765
 | `lancer_connecteur.bat` | Dépannage : lance le connecteur seul, avec ses messages. |
 | `lancer_test.bat` | Lance le connecteur en mode diagnostic et note tout dans `journal_test.txt`. |
 | `compagnon.pyw` | Le programme : personnage transparent, animations, déplacement, adresse locale. |
-| `connecteur.py` | Lit la fenêtre France Student IA et envoie les états au compagnon. |
+| `moteur/` | Les sources Rust de `connecteur.exe`. Compiler : `cargo build --release`. |
+| `connecteur.py` | Version de secours, aussi utilisée par `pilote.py`. Lit la fenêtre France Student IA et envoie les états au compagnon. |
 | `outils/arreter.py` | Envoie l'ordre d'arrêt au compagnon (utilisé par `arreter.bat`). |
 | `outils/generer_images.py` | Recrée les images d'origine des personnages. |
 | `outils/autotest.py` | Vérification rapide du compagnon (images, états, API locale, arrêt). |

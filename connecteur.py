@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Connecteur France Student IA -> Compagnon de bureau (lecture legere).
 
+En temps normal, c'est connecteur.exe (dossier moteur, en Rust) qui surveille.
+Ce fichier sert a pilote.py, aux essais, et de secours si connecteur.exe manque.
+
 Il lit la fenetre de l'application France Student IA installee sur le PC
 (fenetre "FranceStudent IA", programme francestudent-gpt.exe) avec
 l'accessibilite de Windows. Aucune extension, aucune modification de
@@ -60,7 +63,7 @@ PAUSE_AVANT_REESSAI = 3.0     # compagnon absent : on reessaie calmement
 DELAI_TEXTE_STABLE = 2.0
 SANS_CHANGEMENT = 900.0  # secondes : au-dela, on ne pretend plus que ca travaille
 
-NOMS_PERSOS = {"claude": "Claude (orange)", "openai": "Codex (bleu)"}
+NOMS_PERSOS = {"claude": "Claude (orange)", "openai": "Codex (bleu)", "mistral": "Mistral", "mistral_large": "Mistral Large"}
 
 # Noms des controles qui terminent un message de l'assistant dans l'application.
 BOUTONS_FIN = {"Copier", "Sauvegarder", "Noter positivement", "Noter négativement"}
@@ -225,6 +228,10 @@ def fournisseur_de(modele):
         return "claude"
     if "gpt" in m or "openai" in m or "chatgpt" in m or re.match(r"^o\d", m):
         return "openai"
+    if "mistral large" in m or "mistral-large" in m:
+        return "mistral_large"
+    if re.search("mistral|codestral|devstral|pixtral|voxtral|mixtral|magistral", m):
+        return "mistral"
     return None
 
 
@@ -428,6 +435,7 @@ kernel32.CreateEventW.restype = wintypes.HANDLE
 kernel32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
 kernel32.SetEvent.argtypes = [wintypes.HANDLE]
 kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+RANGE = kernel32.CreateEventW(None, True, False, "CompagnonFranceStudentRange")  # compagnon range au bord
 SIGNAL = kernel32.CreateEventW(None, False, False, "CompagnonFranceStudentRelire")
 
 
@@ -551,6 +559,27 @@ class Connecteur:
         """Donne un ordre au compagnon ; il sera renvoye tant qu'il n'aboutit pas."""
         self.desire[perso] = etat
         self.verifier_envoi()
+
+    def montrer(self, perso, etat):
+        """Montre ce personnage et cache celui qui etait la."""
+        for autre in NOMS_PERSOS:
+            if autre != perso and self.desire.get(autre) != "cache":
+                self.ordonner(autre, "cache")
+        self.ordonner(perso, etat)
+
+    def ranger(self, hwnd):
+        """Compagnon range au bord : on ne suit plus rien, on cherche juste qui montrer."""
+        if self.actif is not None:
+            self.annoncer("retire")
+            self.dernier_repos = self.actif
+            self.oublier()
+            self.ordonner(self.dernier_repos, "attente")
+        self.anciens = None
+        if self.dernier_repos is None:
+            perso = analyser(lire_noms(hwnd))["fournisseur"]
+            if perso:
+                self.montrer(perso, "attente")
+                self.dernier_repos = perso
 
     def annoncer(self, niveau, texte="", complet=""):
         """Met a jour la bulle du compagnon (sans insister s'il est absent)."""
@@ -685,9 +714,7 @@ class Connecteur:
                 self.actions = []
                 self.fichiers = []
                 self.erreur_vue = bool(obs["erreur"])
-                autre = "openai" if fournisseur == "claude" else "claude"
-                self.ordonner(autre, "cache")
-                self.ordonner(fournisseur, "reflexion")
+                self.montrer(fournisseur, "reflexion")
                 self.dernier_repos = None
                 self.dernier_texte = None
                 self.dire("%s travaille : reflexion (%s)" % (NOMS_PERSOS[fournisseur], obs["modele"]))
@@ -733,16 +760,14 @@ class Connecteur:
                 if self.chat[0] in self.a_voir:
                     self.a_voir.discard(self.chat[0])
                     self.annoncer("vu")
-            cible = fournisseur if fournisseur in ("claude", "openai") else None
+            cible = fournisseur
             if cible is None:
                 if self.dernier_repos is not None:
                     self.ordonner(self.dernier_repos, "cache")
                     self.dernier_repos = None
                 return
             if self.dernier_repos != cible:
-                autre = "openai" if cible == "claude" else "claude"
-                self.ordonner(autre, "cache")
-                self.ordonner(cible, "attente")
+                self.montrer(cible, "attente")
                 self.dernier_repos = cible
                 self.dire("%s en attente (%s)" % (NOMS_PERSOS[cible], obs["modele"] or "?"))
 
@@ -777,6 +802,12 @@ class Connecteur:
                     self.app_absente = False
                     prochain_releve = 0.0
                     self.suivre = time.monotonic() + 10
+
+                if not self.une_fois and kernel32.WaitForSingleObject(RANGE, 0) == 0:
+                    self.ranger(hwnd)
+                    prochain_releve = 0.0
+                    self.dormir(2 if self.dernier_repos else 10)
+                    continue
 
                 au_plan = est_au_premier_plan(hwnd)
                 if au_plan != self.au_plan:
