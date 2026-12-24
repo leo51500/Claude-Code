@@ -1,4 +1,4 @@
-# Compagnon de bureau pour France Student IA
+# Compagnon-France-Student-IA Non officiel
 
 Un petit compagnon Windows qui affiche **Clawd** (Claude, orange) et **Codex**
 (OpenAI, bleu) sur le bureau. Il suit localement l'activité de la fenêtre
@@ -17,7 +17,7 @@ Sous Windows, ouvre **PowerShell** ou **Windows Terminal**, colle cette
 commande puis appuie sur Entrée :
 
 ```powershell
-irm https://raw.githubusercontent.com/leo51500/Claude-Code/main/installer.ps1 | iex
+irm https://raw.githubusercontent.com/leo51500/Compagnon-France-Student-IA-Non-Officiel/main/installer.ps1 | iex
 ```
 
 Pas besoin de télécharger, d'extraire ou d'ouvrir un fichier d'installation :
@@ -43,7 +43,11 @@ télécharger les mises à jour.
 
 À chaque démarrage, il installe automatiquement une release plus récente si
 elle est disponible. La version publiée se trouve dans
-[Releases](https://github.com/leo51500/Claude-Code/releases).
+[Releases](https://github.com/leo51500/Compagnon-France-Student-IA-Non-Officiel/releases).
+Un simple push de code sur GitHub ne crée pas de release : pour distribuer une
+mise à jour, il faut publier un nouveau tag `v*`. Les installations la
+téléchargent ensuite au démarrage et l'appliquent après la fermeture du
+compagnon.
 
 Pour arrêter le compagnon : clic droit sur un personnage → **Fermer le
 compagnon**. Pour le guide complet, les réglages et le dépannage, consulte

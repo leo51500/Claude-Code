@@ -1,7 +1,7 @@
 $ErrorActionPreference = "Stop"
 
 $owner = "leo51500"
-$repository = "Claude-Code"
+$repository = "Compagnon-France-Student-IA-Non-Officiel"
 $assetName = "CompagnonFranceStudentIA.zip"
 $installRoot = Join-Path $env:LOCALAPPDATA "Programs\CompagnonFranceStudentIA"
 $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"

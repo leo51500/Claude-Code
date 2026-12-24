@@ -436,6 +436,7 @@ class MiniChat:
         self.apercu = None    # la reponse affichee au-dessus de la barre
         self.au_dessus = False
         self.occupe = False   # un menu ou une fenetre de choix est ouvert
+        self.menu_contextuel = None
 
     def ouvrir(self, chat=None, invite="Envoyer un message…"):
         mascotte = self.app.mascotte()
@@ -448,7 +449,10 @@ class MiniChat:
         self.chat = chat
         import menu
         c = menu.theme("openai" if self.app.persos["openai"]["visible"] else "claude")
-        self.fond, self.encre, self.doux, self.accent = ("#%06x" % (c[n] & 0xFFFFFF) for n in ("fond", "encre", "doux", "accent"))
+        self.fond, self.bord, self.encre, self.doux, self.survol, self.accent = (
+            "#%06x" % (c[n] & 0xFFFFFF)
+            for n in ("fond", "bord", "encre", "doux", "survol", "accent")
+        )
         fond, doux = self.fond, self.doux
         t = self.top = tk.Toplevel(self.app.root, bg=fond)
         t.overrideredirect(True)
@@ -542,13 +546,87 @@ class MiniChat:
         if not chats:
             self.app.bulles.informer("Discussions récentes", "Aucune trouvée : ouvre le menu latéral de l'application.")
             return
-        menu = tk.Menu(self.top, tearoff=0)
-        for chemin, titre in chats:
-            menu.add_command(label=titre[:45], command=lambda c=chemin, t=titre: self.choisir(c, t))
+        actions = [
+            (titre[:45], lambda c=chemin, t=titre: self.choisir(c, t))
+            for chemin, titre in chats
+        ]
+        self.menu_personnalise("Discussions récentes", actions, point)
+
+    def menu_personnalise(self, titre, actions, point):
+        if not self.top:
+            return
+        self.fermer_menu()
+        popup = tk.Toplevel(self.app.root, bg=self.fond)
+        popup.overrideredirect(True)
+        popup.attributes("-topmost", True)
+        popup.transient(self.top)
+        self.menu_contextuel = popup
         self.occupe = True
-        menu.tk_popup(*point)
+
+        cadre = tk.Frame(popup, bg=self.bord, padx=1, pady=1)
+        cadre.pack(fill="both", expand=True)
+        contenu = tk.Frame(cadre, bg=self.fond)
+        contenu.pack(fill="both", expand=True)
+        tk.Label(
+            contenu, text=titre, bg=self.fond, fg=self.doux,
+            font=("Segoe UI", 9, "bold"), anchor="w",
+        ).pack(fill="x", padx=12, pady=(9, 5))
+        tk.Frame(contenu, bg=self.bord, height=1).pack(fill="x", padx=8)
+
+        largeur_texte = max((len(texte) for texte, _ in actions), default=24)
+        largeur = max(220, min(360, largeur_texte * 7 + 38))
+
+        def executer(action):
+            self.fermer_menu()
+            action()
+            if self.top:
+                self.focus()
+
+        for texte, action in actions:
+            bouton = tk.Button(
+                contenu, text=texte, anchor="w", width=max(24, min(48, largeur_texte + 3)),
+                bg=self.fond, fg=self.encre, activebackground=self.survol,
+                activeforeground=self.encre, relief="flat", bd=0,
+                highlightthickness=0, padx=10, pady=7, font=("Segoe UI", 9),
+                command=lambda a=action: executer(a),
+            )
+            bouton.pack(fill="x", padx=5, pady=1)
+            bouton.bind("<Enter>", lambda e, b=bouton: b.configure(bg=self.survol))
+            bouton.bind("<Leave>", lambda e, b=bouton: b.configure(bg=self.fond))
+
+        def echapper(_):
+            self.fermer_menu(restaurer_focus=True)
+            return "break"
+
+        popup.bind("<Escape>", echapper)
+        popup.bind(
+            "<FocusOut>",
+            lambda e: popup.after_idle(lambda: self.verifier_menu(popup)),
+        )
+        popup.update_idletasks()
+        x, y = point
+        gauche, haut, droite, bas = self.app.zone_travail(x, y)
+        largeur = min(largeur, droite - gauche - 16)
+        hauteur = min(popup.winfo_reqheight(), bas - haut - 16)
+        x = min(max(x, gauche + 8), droite - largeur - 8)
+        y = min(max(y, haut + 8), bas - hauteur - 8)
+        popup.geometry("%dx%d+%d+%d" % (largeur, hauteur, x, y))
+        popup.focus_force()
+
+    def verifier_menu(self, popup):
+        if self.menu_contextuel is not popup or not popup.winfo_exists():
+            return
+        focus = popup.focus_displayof()
+        if focus is None or not str(focus).startswith(str(popup)):
+            self.fermer_menu()
+
+    def fermer_menu(self, restaurer_focus=False):
+        popup = self.menu_contextuel
+        self.menu_contextuel = None
         self.occupe = False
-        if self.top:
+        if popup and popup.winfo_exists():
+            popup.destroy()
+        if restaurer_focus and self.top:
             self.focus()
 
     def choisir(self, chat, titre):
@@ -621,17 +699,13 @@ class MiniChat:
         self.focus()
 
     def menu_plus(self, e):
-        menu = tk.Menu(self.top, tearoff=0)
-        menu.add_command(label="Joindre des fichiers…", command=self.choisir_fichiers)
-        menu.add_command(label="Capturer l'écran", command=self.capturer)
-        menu.add_command(label="Joindre l'image copiée", command=lambda: self.coller(None, True))
-        menu.add_separator()
-        menu.add_command(label="Nouvelle discussion", command=lambda: (self.fermer(), self.app.piloter("nouveau")))
-        self.occupe = True
-        menu.tk_popup(e.x_root, e.y_root)
-        self.occupe = False
-        if self.top:
-            self.focus()
+        actions = [
+            ("Joindre des fichiers…", self.choisir_fichiers),
+            ("Capturer l'écran", self.capturer),
+            ("Joindre l'image copiée", lambda: self.coller(None, True)),
+            ("Nouvelle discussion", lambda: (self.fermer(), self.app.piloter("nouveau"))),
+        ]
+        self.menu_personnalise("Actions", actions, (e.x_root, e.y_root))
 
     def choisir_fichiers(self):
         self.occupe = True
@@ -703,6 +777,7 @@ class MiniChat:
         self.cote = None
         self.fichiers = []
         self.apercu = None
+        self.fermer_menu()
         if self.top:
             self.top.destroy()
             self.top = None

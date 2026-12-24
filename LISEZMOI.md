@@ -22,7 +22,7 @@ avec Tkinter**. La première version stable est publiée sur GitHub. Ouvre
 PowerShell ou Windows Terminal, colle cette commande et appuie sur Entrée :
 
 ```powershell
-irm https://raw.githubusercontent.com/leo51500/Claude-Code/main/installer.ps1 | iex
+irm https://raw.githubusercontent.com/leo51500/Compagnon-France-Student-IA-Non-Officiel/main/installer.ps1 | iex
 ```
 
 Pas besoin de télécharger, d'extraire ni d'ouvrir manuellement un fichier :
@@ -38,7 +38,8 @@ depuis <https://www.python.org/downloads/> en incluant Tcl/Tk et en cochant
 
 À chaque démarrage, le programme vérifie les releases stables du dépôt GitHub.
 Si une version plus récente est publiée, il la télécharge, l'installe et
-redémarre le compagnon. Une connexion Internet est nécessaire pour cette
+l'applique après la fermeture du compagnon. La nouvelle version démarre à
+l'ouverture suivante. Une connexion Internet est nécessaire pour cette
 vérification ; en cas d'indisponibilité, la version déjà installée démarre.
 
 ### Publier une mise à jour
@@ -52,7 +53,9 @@ git push origin v0.1.1
 ```
 
 GitHub Actions crée alors une release avec l'archive installable. La mise à
-jour sera proposée automatiquement au prochain démarrage des installations.
+jour sera téléchargée au prochain démarrage des installations et appliquée à
+la fermeture du compagnon. Un push ordinaire sur `main`, sans nouveau tag, ne
+publie pas de release et ne met donc pas les installations à jour.
 L'archive publique n'inclut pas `images_officielles/`, les réglages personnels
 ni les fichiers temporaires du poste de développement.
 

@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
-"""Verification rapide du compagnon.
+"""Tests d'integration du compagnon.
 
-Lance l'application pendant environ 3 secondes, verifie que les images se
-chargent, quil n'y a aucun panneau ni menu, que Claude est affiche au
-demarrage, que les etats changent, que "termine" revient a "attente", que
-l'API locale repond et que l'arret par /quitter fonctionne.
+Verifie les images, les etats, l'API locale, les reglages persistants, les
+menus personnalises et l'arret par /quitter.
 
 Usage :
     python outils/autotest.py
@@ -13,7 +11,11 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import queue
+import shutil
 import sys
+import tempfile
+from types import SimpleNamespace
 import urllib.request
 
 RACINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -23,7 +25,9 @@ chargeur = importlib.machinery.SourceFileLoader("compagnon", CHEMIN)
 spec = importlib.util.spec_from_loader(chargeur.name, chargeur)
 compagnon = importlib.util.module_from_spec(spec)
 chargeur.exec_module(compagnon)
-compagnon.FICHIER_REGLAGES = os.path.join(os.environ["TEMP"], "reglages_essai.json")
+DOSSIER_ESSAI = tempfile.mkdtemp(prefix="compagnon-autotest-")
+compagnon.FICHIER_REGLAGES = os.path.join(DOSSIER_ESSAI, "reglages.json")
+compagnon.FICHIER_POSITION = os.path.join(DOSSIER_ESSAI, "position.json")
 
 OUVRIR = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
 
@@ -42,6 +46,286 @@ def noter(condition, message):
     resultats.append(("OK   " if condition else "ECHEC") + " " + message)
     if not condition:
         erreurs.append(message)
+
+
+def tester_reglages():
+    reglages_initiaux = dict(app.reglages)
+    personnages_initiaux = {
+        cle: (perso["visible"], perso["etat"])
+        for cle, perso in app.persos.items()
+    }
+    page_initiale, cle_initiale = app.menu.page, app.menu.cle
+    dessiner_menu = app.menu.dessiner
+    recharger = app.recharger
+    changer_taille = app.changer_taille
+    poser_ici = app.poser_ici
+    liste_bulles = app.bulles.liste
+    fenetre_bulle, pastille = app.bulles.fenetre, app.bulles.pastille
+    etat_bulles = (
+        app.bulles.sort, app.bulles.cle, app.bulles.cle_pastille,
+        getattr(app.bulles, "image_pastille", None),
+        app.bulles.placer_cartes, app.bulles.fondre,
+    )
+    masque_initial = app.masque
+    fichier_evenements = app.file_evenements
+    dossier_officiel = compagnon.DOSSIER_OFFICIEL
+
+    def ligne_menu(page, cle, texte):
+        app.menu.page, app.menu.cle = page, cle
+        return next((ligne for ligne in app.menu.lignes() if ligne[1] == texte), None)
+
+    try:
+        app.menu.dessiner = lambda: None
+        app.recharger = lambda: None
+
+        app.menu.page, app.menu.cle = "reglages", "claude"
+        reglages_claude = [ligne[1] for ligne in app.menu.lignes()]
+        noter(
+            all(nom in reglages_claude for nom in (
+                "Taille", "Afficher les bulles",
+                "Seulement à la demande (Ctrl+Alt+C)",
+                "Rentrer à sa place après",
+            )),
+            "tous les réglages de Claude sont accessibles",
+        )
+        app.menu.cle = "openai"
+        reglages_codex = [ligne[1] for ligne in app.menu.lignes()]
+        noter(
+            all(nom in reglages_codex for nom in (
+                "Taille", "Afficher les bulles",
+                "Seulement à la demande (Ctrl+Alt+C)",
+            )) and "Rentrer à sa place après" not in reglages_codex,
+            "réglages Codex affichés sans option réservée à Claude",
+        )
+
+        tailles = app.tailles()
+        selection_tailles = []
+        app.changer_taille = lambda taille: selection_tailles.append(taille)
+        for _, libelle in tailles:
+            ligne = ligne_menu("tailles", "claude", libelle)
+            noter(ligne is not None, "option de taille visible : " + libelle)
+            if ligne:
+                ligne[3]()
+        noter(
+            selection_tailles == [taille for taille, _ in tailles],
+            "chaque option de taille déclenche la bonne valeur",
+        )
+        app.changer_taille = changer_taille
+
+        app.cacher("openai")
+        personnages = app.personnages()
+        for nom, libelle in personnages:
+            ligne = ligne_menu("personnages", "openai", libelle)
+            noter(ligne is not None, "personnage disponible : " + libelle)
+            if ligne:
+                ligne[3]()
+            noter(
+                app.reglages["codex"] == nom,
+                "sélection et sauvegarde du personnage " + libelle,
+            )
+
+        app.regler("bulles", True)
+        ligne = ligne_menu("reglages", "claude", "Afficher les bulles")
+        if ligne:
+            ligne[3]()
+        noter(not app.reglages["bulles"], "le menu désactive les bulles")
+        ligne = ligne_menu("reglages", "claude", "Afficher les bulles")
+        if ligne:
+            ligne[3]()
+        noter(app.reglages["bulles"], "le menu réactive les bulles")
+
+        app.regler_demande(False)
+        app.masquer(False)
+        app.changer_etat("claude", "attente")
+        ligne = ligne_menu(
+            "reglages", "claude",
+            "Seulement à la demande (Ctrl+Alt+C)",
+        )
+        if ligne:
+            ligne[3]()
+        noter(
+            app.reglages["demande"] and app.masque
+            and not app.fenetres["claude"].visible,
+            "le mode à la demande range les personnages",
+        )
+        app.appliquer_evenements([{"raccourci": 1}])
+        noter(
+            not app.masque and app.fenetres["claude"].visible,
+            "Ctrl+Alt+C réaffiche les personnages",
+        )
+        app.appliquer_evenements([{"raccourci": 1}])
+        noter(app.masque, "Ctrl+Alt+C range à nouveau les personnages")
+        ligne = ligne_menu(
+            "reglages", "claude",
+            "Seulement à la demande (Ctrl+Alt+C)",
+        )
+        if ligne:
+            ligne[3]()
+        noter(not app.reglages["demande"] and not app.masque,
+              "désactiver le mode à la demande réaffiche le compagnon")
+        app.appliquer_evenements([{"raccourci": 1}])
+        noter(not app.masque, "le raccourci est inactif hors mode à la demande")
+
+        app.regler("retour", False)
+        ligne = ligne_menu("reglages", "claude", "Rentrer à sa place après")
+        if ligne:
+            ligne[3]()
+        noter(app.reglages["retour"], "le menu active le retour après déplacement")
+
+        class VolTest:
+            def __init__(self):
+                self.lachers = []
+
+            def lacher(self, vitesse):
+                self.lachers.append(vitesse)
+
+        evenement = SimpleNamespace(state=0, time=50)
+        vol = VolTest()
+        app.vol = vol
+        app.glisse = {"cle": "claude", "points": [(0, 0, 0), (40, 10, 20)]}
+        app.fin_glisser(evenement)
+        noter(len(vol.lachers) == 1, "le retour automatique lance le vol vers sa place")
+
+        poses = []
+        app.poser_ici = lambda: poses.append(True)
+        app.vol = vol
+        app.regler("retour", False)
+        app.glisse = {"cle": "claude", "points": [(0, 0, 0), (40, 10, 20)]}
+        app.fin_glisser(evenement)
+        noter(poses == [True], "sans retour automatique, Clawd reste où on le lâche")
+        app.poser_ici = poser_ici
+        app.vol = None
+
+        discussion = {"id": "/chat/test-reglages", "titre": "Discussion test"}
+        app.regler("sourdine", [discussion])
+        app.bulles.recevoir({
+            "id": discussion["id"], "niveau": "running",
+            "titre": discussion["titre"], "texte": "Test",
+        })
+        noter(
+            discussion["id"] not in app.bulles.liste,
+            "une discussion en sourdine ne crée pas de bulle",
+        )
+        ligne = ligne_menu("reglages", "claude", "Discussions en sourdine")
+        noter(ligne is not None, "la liste des discussions en sourdine est accessible")
+        ligne = ligne_menu("sourdine", "claude", discussion["titre"])
+        if ligne:
+            ligne[3]()
+        noter(not app.reglages["sourdine"], "le menu réactive une discussion")
+        app.bulles.recevoir({
+            "id": discussion["id"], "niveau": "running",
+            "titre": discussion["titre"], "texte": "Test",
+        })
+        noter(
+            discussion["id"] in app.bulles.liste,
+            "une discussion réactivée peut afficher une bulle",
+        )
+
+        app.regler("salues", [])
+        app.saluer("claude")
+        app.saluer("claude")
+        noter(
+            app.reglages["salues"].count("clawd") == 1,
+            "le salut de Clawd est mémorisé sans doublon",
+        )
+
+        class FenetreTest:
+            def __init__(self, visible):
+                self.visible = visible
+                self.opacite = 255
+
+            def afficher(self, *_):
+                self.visible = True
+
+            def cacher(self):
+                self.visible = False
+
+        maintenant = compagnon.time.monotonic()
+        app.bulles.liste = {
+            "discussion-test": {
+                "id": "discussion-test", "niveau": "running",
+                "fin": maintenant + 30,
+            }
+        }
+        app.bulles.fenetre = FenetreTest(True)
+        app.bulles.pastille = FenetreTest(False)
+        app.bulles.cle_pastille = (1, "running")
+        app.bulles.image_pastille = object()
+        app.bulles.sort = False
+        fondu, cartes = [], []
+        app.bulles.fondre = lambda opacite: fondu.append(opacite)
+        app.bulles.placer_cartes = lambda *args: cartes.append(args)
+        app.regler("bulles", False)
+        app.bulles.actualiser(maintenant)
+        noter(
+            fondu == [0] and app.bulles.pastille.visible,
+            "bulles désactivées : cartes masquées, compteur conservé",
+        )
+        app.regler("bulles", True)
+        app.bulles.actualiser(maintenant + 0.1)
+        noter(
+            fondu[-1:] == [255] and cartes and not app.bulles.pastille.visible,
+            "bulles réactivées : cartes affichées et compteur masqué",
+        )
+
+        with tempfile.TemporaryDirectory(dir=DOSSIER_ESSAI) as dossier:
+            officiel = os.path.join(dossier, "images_officielles")
+            os.mkdir(officiel)
+            compagnon.DOSSIER_OFFICIEL = officiel
+            app.recharger = lambda: None
+            for taille, _ in tailles:
+                os.mkdir(officiel + "_neuf")
+                app.appliquer_evenements([{"taille": taille, "pret": True}])
+                noter(
+                    app.reglages["taille"] == taille
+                    and os.path.isdir(officiel)
+                    and not os.path.exists(officiel + "_neuf")
+                    and not os.path.exists(officiel + "_vieux"),
+                    "installation complète de la taille %s" % taille,
+                )
+            taille_actuelle = app.reglages["taille"]
+            app.appliquer_evenements([{"taille": 1, "pret": False}])
+            noter(
+                app.reglages["taille"] == taille_actuelle,
+                "un échec de génération conserve la taille actuelle",
+            )
+
+        with open(compagnon.FICHIER_REGLAGES, "r", encoding="utf-8") as fichier:
+            enregistres = json.load(fichier)
+        noter(
+            all(enregistres.get(cle) == app.reglages.get(cle)
+                for cle in compagnon.REGLAGES_DEPART),
+            "tous les réglages sont enregistrés sur disque",
+        )
+    finally:
+        app.menu.dessiner = dessiner_menu
+        app.recharger = recharger
+        app.changer_taille = changer_taille
+        app.poser_ici = poser_ici
+        app.file_evenements = fichier_evenements
+        compagnon.DOSSIER_OFFICIEL = dossier_officiel
+        app.bulles.liste = liste_bulles
+        app.bulles.fenetre, app.bulles.pastille = fenetre_bulle, pastille
+        (
+            app.bulles.sort, app.bulles.cle, app.bulles.cle_pastille,
+            image_pastille, app.bulles.placer_cartes, app.bulles.fondre,
+        ) = etat_bulles
+        if image_pastille is None:
+            if hasattr(app.bulles, "image_pastille"):
+                del app.bulles.image_pastille
+        else:
+            app.bulles.image_pastille = image_pastille
+        for cle, valeur in reglages_initiaux.items():
+            app.regler(cle, valeur)
+        app.masquer(False)
+        for cle, (visible, etat) in personnages_initiaux.items():
+            if visible:
+                app.changer_etat(cle, etat)
+            else:
+                app.cacher(cle)
+        if masque_initial:
+            app.masquer(True)
+        app.menu.page, app.menu.cle = page_initiale, cle_initiale
 
 
 def etape_1():
@@ -137,6 +421,33 @@ def etape_3():
 
     # "termine" revient bien a "attente" pour Claude.
     noter(app.persos["claude"]["etat"] != "termine", "Claude n'est pas bloque sur termine")
+
+    try:
+        tester_reglages()
+    except Exception as e:
+        noter(False, "exception pendant les tests des réglages : %r" % (e,))
+
+    # Les deux menus du mini-chat utilisent le style du compagnon.
+    app.mini.ouvrir()
+    if app.mini.top:
+        x, y = app.root.winfo_pointerxy()
+        app.mini.menu_historique([("discussion-test", "Discussion de test")], (x, y))
+        noter(
+            app.mini.menu_contextuel is not None
+            and app.mini.menu_contextuel.winfo_class() == "Toplevel",
+            "menu des discussions au thème du compagnon",
+        )
+        app.mini.fermer_menu()
+        app.mini.menu_plus(Souris(x, y, 0))
+        noter(
+            app.mini.menu_contextuel is not None
+            and app.mini.menu_contextuel.winfo_class() == "Toplevel",
+            "menu d'actions personnalise",
+        )
+        app.mini.fermer()
+    else:
+        noter(False, "mini-chat disponible pour tester ses menus")
+
     # Arret propre par l'adresse locale (c'est ce que fait arreter.bat).
     try:
         with OUVRIR("http://127.0.0.1:%d/quitter" % app.port_actif, timeout=2) as r:
@@ -157,6 +468,7 @@ def secours():
 
 app.root.after(300, etape_1)
 app.root.mainloop()
+shutil.rmtree(DOSSIER_ESSAI, ignore_errors=True)
 
 noter(arret_ok[0], "arret propre par l'adresse locale (/quitter)")
 for ligne in resultats:

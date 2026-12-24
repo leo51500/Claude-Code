@@ -11,7 +11,7 @@ import urllib.request
 import zipfile
 
 PROPRIETAIRE = "leo51500"
-DEPOT = "Claude-Code"
+DEPOT = "Compagnon-France-Student-IA-Non-Officiel"
 NOM_ARCHIVE = "CompagnonFranceStudentIA.zip"
 VERSION = os.path.join(os.path.dirname(os.path.abspath(__file__)), "VERSION")
 NOM_SCRIPT_MAJ = os.path.join(
