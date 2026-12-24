@@ -2,6 +2,15 @@
 
 Les nouveautés de chaque version, de la plus récente à la plus ancienne.
 
+## 0.1.8 - 2026-12-24
+
+### Changé
+
+- **Le quota se met à jour tout seul** après une réponse, dès que tu ne touches à
+  rien pendant une minute (deux si l'application est devant toi), jamais en plein
+  écran. La fenêtre que tu utilisais revient ensuite devant. Tu peux couper cette
+  lecture dans les réglages, ou cliquer sur le cercle pour le relire tout de suite.
+
 ## 0.1.7 - 2026-12-24
 
 ### Ajouté

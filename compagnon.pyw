@@ -50,7 +50,7 @@ FICHIER_POSITION = os.path.join(DONNEES, "position.json")
 FICHIER_REGLAGES = os.path.join(DONNEES, "reglages.json")
 ENTRE_VERIFICATIONS = 300  # secondes entre deux recherches de mise a jour
 PLUS_TARD = 4 * 3600  # secondes avant de reproposer une mise a jour refusee
-REGLAGES_DEPART = {"codex": "codex", "taille": 1, "demande": False, "bulles": True, "salues": [], "sourdine": [], "retour": False, "range": False, "vivant": True, "version_vue": "", "quota": None, "micro": ""}
+REGLAGES_DEPART = {"codex": "codex", "taille": 1, "demande": False, "bulles": True, "salues": [], "sourdine": [], "retour": False, "range": False, "vivant": True, "version_vue": "", "quota": None, "quota_auto": True, "micro": ""}
 CODEX = {"codex": "Codex", "dewey": "Dewey", "fireball": "Fireball", "hoots": "Hoots", "rocky": "Rocky",
     "seedy": "Seedy", "stacky": "Stacky", "bsod": "BSOD", "null-signal": "Null Signal"}
 TAILLES = ((0, "Comme dans les applications (très petite)"), (0.6, "Petite"), (1, "Normale"), (1.5, "Grande"))
@@ -664,6 +664,8 @@ class Application:
         self.voix = voix.Voix(self)
         self.dictee = voix.Dictee(self)
         self.icones = {}
+        self.quota_change = True  # une reponse a pu le faire bouger
+        self.prochain_quota = time.monotonic() + 20
         self.quota_en_lecture = False
         self.menu = menu.Menu(self, Fenetre)
 
@@ -1222,23 +1224,68 @@ class Application:
         jour = time.localtime(q["vu"])[:3] == time.localtime(maintenant)[:3]
         return (100 - q["reste"]) / 100, "%d %%" % (100 - q["reste"]), time.strftime("à %H:%M" if jour else "hier %H:%M", time.localtime(q["vu"]))
 
-    def lire_quota(self):
+    def lire_quota(self, seul=False):
         """Un clic sur le cercle : la page « Usage » s'ouvre dans l'application, est lue, puis refermee."""
         if self.quota_en_lecture:
             return
-        self.quota_en_lecture = True
-        self.menu.dessiner()
+        self.quota_en_lecture = not seul  # tout seul : l'ancien chiffre reste affiche en attendant
+        self.quota_change = False
+        self.prochain_quota = time.monotonic() + 90
+        if not seul:
+            self.menu.dessiner()
 
         def recu(d):
             self.quota_en_lecture = False
             if d and "utilise" in d:
                 self.recevoir_quota(d)
+            elif seul:  # pas de message : il reessaiera plus tard
+                self.quota_change = True
+                self.prochain_quota = time.monotonic() + 600
             else:
                 self.bulles.informer("Quota illisible", (d or {}).get("erreur") or "La page « Usage » n'a pas répondu.", 12)
                 if self.menu.ouvert:
                     self.menu.dessiner()
 
-        self.demander(["quota"], recu)
+        self.demander(["quota", "seul"] if seul else ["quota"], recu)
+
+    def surveiller_quota(self, maintenant):
+        """Relit le quota tout seul apres une reponse, pendant une pause : la lecture prend le clavier trois secondes."""
+        if maintenant < self.prochain_quota:
+            return
+        self.prochain_quota = maintenant + 2
+        if not self.reglages["quota_auto"] or self.masque or self.range or self.vol or self.mini.top or self.voix.active or self.quota_en_lecture:
+            return
+        if not self.quota_change and self.quota()[0] is not None:
+            return
+        if not any(p["visible"] and p["etat"] in ("attente", "pret") for p in self.persos.values()):
+            return  # une reponse est en cours, ou l'application est fermee
+        if self.application_libre():
+            self.lire_quota(True)
+
+    def application_libre(self):
+        """Vrai si l'utilisateur ne touche a rien : 1 minute, ou 2 s'il a l'application sous les yeux. Jamais en plein ecran."""
+        class Info(ctypes.Structure):
+            _fields_ = [("taille", ctypes.c_uint), ("instant", ctypes.c_uint)]
+
+        u, k, info = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32"), Info(8, 0)
+        u.GetForegroundWindow.restype = wintypes.HWND
+        u.IsIconic.argtypes = [wintypes.HWND]
+        k.GetTickCount.restype = wintypes.DWORD
+        u.GetLastInputInfo(ctypes.byref(info))
+        appli, devant = self.fenetre_application(), u.GetForegroundWindow()
+        if not appli or u.IsIconic(appli):
+            return False
+        if (k.GetTickCount() - info.instant) & 0xFFFFFFFF < (120000 if devant == appli else 60000):
+            return False
+        if not devant or devant == appli:
+            return devant == appli
+        r, classe = wintypes.RECT(), ctypes.create_unicode_buffer(60)
+        u.GetWindowRect.argtypes = [wintypes.HWND, ctypes.c_void_p]
+        u.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        u.GetWindowRect(devant, ctypes.byref(r))
+        u.GetClassNameW(devant, classe, 60)
+        g, h, d, b = self.zone_travail((r.left + r.right) // 2, (r.top + r.bottom) // 2, True)
+        return classe.value in ("Progman", "WorkerW") or not (r.left <= g and r.top <= h and r.right >= d and r.bottom >= b)  # jeu, film
 
     def ouvrir_application(self, chat=None):
         """Met France Student IA au premier plan, sur la bonne discussion."""
@@ -1701,6 +1748,8 @@ class Application:
                 continue
             if evt.get("bulle"):
                 self.bulles.recevoir(evt["bulle"])
+                if evt["bulle"].get("niveau") in ("review", "failed"):
+                    self.quota_change = True
                 self.voix.nouvelle(evt["bulle"])
                 continue
             if "voix" in evt:
@@ -1933,6 +1982,7 @@ class Application:
         self.voix.actualiser(maintenant)
         self.bulles.actualiser(maintenant)
         self.surveiller_maj(maintenant)
+        self.surveiller_quota(maintenant)
 
         # Reveil suivant : au prochain changement d'image, sinon dans 250 ms
         # (500 ms quand aucun personnage n'est affiche, tres vite pendant un vol).

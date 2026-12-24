@@ -752,6 +752,19 @@ def etape_3():
         app.piloter = piloter
         app.appliquer_evenements([{"quota": {"utilise": 65, "minutes": 1316}}])
         noter(app.quota()[:2] == (0.65, "65 %"), "quota affiché : %s, %s" % app.quota()[1:])
+        lectures, libre, lire = [], app.application_libre, app.lire_quota
+        app.lire_quota = lambda seul=False: lectures.append(seul)
+        app.mini.fermer()
+        app.changer_etat("claude", "attente")
+        for change, dispo, etat, attendu in ((True, False, "attente", 0), (True, True, "travail", 0), (False, True, "attente", 0), (True, True, "attente", 1)):
+            lectures.clear()
+            app.persos["claude"]["etat"] = etat
+            for autre in ("openai", "mistral", "mistral_large"):
+                app.persos[autre]["visible"] = False
+            app.quota_change, app.prochain_quota, app.application_libre = change, 0.0, lambda dispo=dispo: dispo
+            app.surveiller_quota(time.monotonic())
+            noter(len(lectures) == attendu, "quota automatique : change=%s, application libre=%s, %s : %d lecture" % (change, dispo, etat, attendu))
+        app.lire_quota, app.application_libre, app.prochain_quota = lire, libre, time.monotonic() + 9999
         for cle in compagnon.NOMS:
             d = __import__("bulles").Dessin(24, 22)
             d.poser_image(app.icone(cle), 0, 0, 24, 22)

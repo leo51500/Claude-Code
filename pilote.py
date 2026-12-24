@@ -255,7 +255,23 @@ def lire_reponse(racine, chemin):
     return json.dumps({"texte": texte or "Pas encore de réponse lisible dans cette discussion."})
 
 
-def lire_quota(racine):
+def remettre_devant(fenetre):
+    """Rend le premier plan a la fenetre qui l'avait avant la lecture."""
+    u, k = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
+    u.GetForegroundWindow.restype = wintypes.HWND
+    u.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.c_void_p]
+    u.SetForegroundWindow.argtypes = [wintypes.HWND]
+    actuelle = u.GetForegroundWindow()
+    if not fenetre or fenetre == actuelle or not connecteur.fenetre_valide(fenetre):
+        return
+    ici, autre = k.GetCurrentThreadId(), u.GetWindowThreadProcessId(actuelle, None)
+    lie = autre and u.AttachThreadInput(ici, autre, 1)
+    u.SetForegroundWindow(fenetre)
+    if lie:
+        u.AttachThreadInput(ici, autre, 0)
+
+
+def lire_quota(racine, seul=False):
     """Ouvre la page « Usage », lit le quota et referme."""
     uia = auto.uiautomation._AutomationClient.instance().IUIAutomation
     hwnd = racine.NativeWindowHandle
@@ -273,10 +289,13 @@ def lire_quota(racine):
             time.sleep(0.05)
         return None
 
+    devant = connecteur.user32.GetForegroundWindow()
     deja = dialogue() is not None  # l'utilisateur est dans ses reglages : on ne les referme pas
     try:
         quota = connecteur.quota_de(connecteur.lire_noms(hwnd))
         if not quota:
+            if seul and deja:
+                return {"erreur": "Les réglages sont ouverts."}  # on ne change pas la page qu'il regarde
             if not deja:
                 lieu = abri.Abri(lambda: hwnd)
                 lieu.uia = uia
@@ -300,6 +319,8 @@ def lire_quota(racine):
             fermer = ouvert.ButtonControl(searchDepth=12, Name="Fermer")  # celui des reglages, pas celui de la fenetre
             if fermer.Exists(1, 0.05):
                 fermer.GetInvokePattern().Invoke()
+                time.sleep(0.25)
+        remettre_devant(devant)
 
 
 def executer(action, option):
@@ -319,7 +340,7 @@ def executer(action, option):
     if action == "fenetre":
         return joindre(racine, [])
     if action == "quota":
-        return json.dumps(lire_quota(racine))
+        return json.dumps(lire_quota(racine, option == "seul"))
     if action == "liste":
         return json.dumps(connecteur.liste_chats(hwnd)[:12])
     if action == "lire":

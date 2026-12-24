@@ -129,6 +129,7 @@ class Menu:
    liste.append(("interrupteur", "Rentrer à sa place après", r["retour"], regler("retour", not r["retour"])))
   if cle != "openai":
    liste.append(("interrupteur", "Bouger de temps en temps", r["vivant"], regler("vivant", not r["vivant"])))
+  liste.append(("interrupteur", "Quota mis à jour tout seul", r["quota_auto"], regler("quota_auto", not r["quota_auto"])))
   liste.append(("page", "Micro", voix.nom_court(r["micro"]) if r["micro"] else "Automatique", aller("micro")))
   liste.append(("action", "Mises à jour", app.etat_maj(), lambda: (app.verifier_maj(True), self.dessiner())))
   if r["sourdine"]:
